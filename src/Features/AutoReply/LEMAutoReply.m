@@ -10,72 +10,62 @@ static NSString *const Message = @"lemAutoReplyMessage";
 static BOOL scanning;
 static NSString *report;
 
-// Metadata only; do not invoke discovered methods or access chat records.
+// Inspect declarations only, never instance data or message contents.
+static BOOL LEMRelevantClass(NSString *name) {
+    return [name containsString:@"MSGThreadMessageSendTextHelper"] ||
+           [name containsString:@"MSGThreadMessageSendUtils"] ||
+           [name containsString:@"MSGSendMessageText"] ||
+           [name containsString:@"MSGSendMessageRequiredInput"] ||
+           [name containsString:@"MSGSendMessageOptionalInput"] ||
+           [name containsString:@"MSGInboxMailboxLoader"] ||
+           [name containsString:@"MSGThreadViewMessageSendManager"] ||
+           [name containsString:@"MSGThreadManagerRowAdapter"] ||
+           [name containsString:@"MCSSThreadListRowData"] ||
+           [name isEqualToString:@"MSGThreadListDataSource"];
+}
+
 static NSString *LEMDiagnostic(void) {
-    NSMutableString *out = [NSMutableString stringWithFormat:@"LEM Auto Reply Diagnostic v4\nApp: %@\niOS: %@\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"], NSProcessInfo.processInfo.operatingSystemVersionString];
+    NSMutableString *out = [NSMutableString stringWithFormat:@"LEM Auto Reply Targeted Diagnostic v5\nApp: %@\niOS: %@\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"], NSProcessInfo.processInfo.operatingSystemVersionString];
     unsigned count = 0;
     Class *classes = objc_copyClassList(&count);
-    NSUInteger lines = 0, appClasses = 0, methodsScanned = 0, missingImage = 0;
-    NSString *root = [[NSBundle.mainBundle.bundlePath stringByResolvingSymlinksInPath] stringByStandardizingPath];
-    NSString *prefix = [root stringByAppendingString:@"/"];
-    NSString *appComponent = [NSString stringWithFormat:@"/%@/", root.lastPathComponent];
-    NSMutableDictionary<NSString *, NSNumber *> *images = [NSMutableDictionary dictionary];
-    NSMutableDictionary<NSString *, NSNumber *> *ownedCache = [NSMutableDictionary dictionary];
+    NSUInteger matched = 0, methodsTotal = 0;
     CFTimeInterval deadline = CACurrentMediaTime() + 4.0;
-    BOOL timedOut = NO;
+    BOOL truncated = NO;
     for (unsigned i = 0; i < count; i++) {
-        if ((i % 64) == 0 && CACurrentMediaTime() >= deadline) { timedOut = YES; break; }
+        if ((i % 128) == 0 && CACurrentMediaTime() >= deadline) { truncated = YES; break; }
         @autoreleasepool {
             Class cls = classes[i];
-            const char *image = class_getImageName(cls);
-            if (!image) { missingImage++; continue; }
-            NSString *path = [[NSString stringWithUTF8String:image] stringByStandardizingPath];
-            if (!path.length) { missingImage++; continue; }
-            NSNumber *owned = ownedCache[path];
-            if (!owned) {
-                owned = @([path hasPrefix:prefix] || [path containsString:appComponent] || [[path stringByResolvingSymlinksInPath] hasPrefix:prefix]);
-                ownedCache[path] = owned;
+            const char *raw = class_getName(cls);
+            if (!raw) continue;
+            NSString *name = [NSString stringWithUTF8String:raw];
+            if (!LEMRelevantClass(name)) continue;
+            matched++;
+            Class parent = class_getSuperclass(cls);
+            [out appendFormat:@"\nCLASS %@ : %@\n", name, parent ? NSStringFromClass(parent) : @"(none)"];
+            unsigned pc = 0;
+            objc_property_t *props = class_copyPropertyList(cls, &pc);
+            for (unsigned j=0; j<pc; j++) {
+                [out appendFormat:@"P %s %s\n", property_getName(props[j]), property_getAttributes(props[j]) ?: "?"];
             }
-            if (!owned.boolValue) continue;
-            appClasses++;
-            NSString *leaf = path.lastPathComponent;
-            images[leaf] = @([images[leaf] unsignedIntegerValue] + 1);
-            if (lines >= 1500) continue;
-            // Obfuscated and abbreviated class names are common: inspect selector names
-            // instead of requiring English words in the class name.
-            for (int kind = 0; kind < 2 && lines < 1500; kind++) {
-                unsigned n = 0;
+            free(props);
+            for (int kind=0; kind<2; kind++) {
                 Class target = kind ? object_getClass(cls) : cls;
                 if (!target) continue;
-                Method *methods = class_copyMethodList(target, &n);
-                methodsScanned += n;
-                for (unsigned j = 0; j < n && lines < 1500; j++) {
-                    NSString *sel = NSStringFromSelector(method_getName(methods[j]));
-                    NSString *lower = sel.lowercaseString;
-                    if (![lower containsString:@"sendmessage"] &&
-                        ![lower containsString:@"sendtext"] &&
-                        ![lower containsString:@"unread"] &&
-                        ![lower containsString:@"incomingmessage"] &&
-                        ![lower containsString:@"latestmessage"] &&
-                        ![lower containsString:@"lastmessage"] &&
-                        ![lower containsString:@"threadlist"] &&
-                        ![lower containsString:@"composemessage"] &&
-                        ![lower containsString:@"replytomessage"]) continue;
-                    [out appendFormat:@"%@ %@ %@ %s [%@]\n", kind ? @"+" : @"-", NSStringFromClass(cls), sel, method_getTypeEncoding(methods[j]) ?: "?", leaf];
-                    lines++;
+                unsigned n=0;
+                Method *methods=class_copyMethodList(target, &n);
+                for (unsigned j=0; j<n; j++) {
+                    [out appendFormat:@"%@ %@ %s\n", kind ? @"+" : @"-", NSStringFromSelector(method_getName(methods[j])), method_getTypeEncoding(methods[j]) ?: "?"];
+                    methodsTotal++;
+                    if (methodsTotal >= 4000) { truncated=YES; break; }
                 }
                 free(methods);
+                if (truncated) break;
             }
+            if (truncated) break;
         }
     }
     free(classes);
-    [out appendFormat:@"\nClasses in runtime: %u\nApp-owned classes: %lu\nClasses without image: %lu\nMethods inspected: %lu\nMatches: %lu%@\n", count, (unsigned long)appClasses, (unsigned long)missingImage, (unsigned long)methodsScanned, (unsigned long)lines, lines >= 1500 ? @" (capped)" : @""];
-    [out appendFormat:@"Scan limited by time: %@\n", timedOut ? @"YES" : @"NO"];
-    [out appendString:@"\nApp image class counts:\n"];
-    for (NSString *name in [[images allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
-        [out appendFormat:@"%@: %@\n", name, images[name]];
-    }
-    [out appendString:@"No messages read or sent.\n"];
+    [out appendFormat:@"\nClasses in runtime: %u\nTarget classes: %lu\nMethods: %lu\nTruncated: %@\nNo messages read or sent.\n", count, (unsigned long)matched, (unsigned long)methodsTotal, truncated ? @"YES" : @"NO"];
     return out;
 }
 static void LEMScan(void (^completion)(NSString *)) {
@@ -130,7 +120,7 @@ static void LEMPresentExport(UIViewController *vc, NSString *result) {
     [menu addAction:[UIAlertAction actionWithTitle:@"Chia sẻ file TXT" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         UIViewController *presenter = weakHost;
         if (!presenter.viewIfLoaded.window) return;
-        NSURL *file = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"LEM-AutoReply-Diagnostic-V4.txt"]];
+        NSURL *file = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"LEM-AutoReply-Diagnostic-V5.txt"]];
         NSError *error = nil;
         BOOL wrote = [result writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:&error];
         NSArray *items = wrote ? @[file] : @[result];
