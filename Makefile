@@ -21,6 +21,7 @@ MessengerPlus_FILES = \
 	src/Core/MSGPResources.m \
 	src/Core/MSGPTrace.m \
 	src/Core/MSGPEntry.xm \
+	src/Features/AutoReply/LEMAutoReply.m \
 	src/UI/Alert/MSGPAlert.m \
 	src/UI/Toast/MSGPToastWindow.m \
 	src/UI/Toast/MSGPToastView.m \
@@ -68,6 +69,7 @@ MSGP_INCLUDE_DIRS = \
 	src/Settings \
 	src/Features \
 	src/Features/AppChrome \
+	src/Features/AutoReply \
 	src/Features/AppIcons \
 	src/Features/Cache \
 	src/Features/Language \
