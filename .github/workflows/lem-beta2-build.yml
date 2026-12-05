@@ -25,14 +25,17 @@ jobs:
       - name: Collect dylib
         run: |
           mkdir -p dist
-          DYLIB="$(find .theos -type f -name MessengerPlus.dylib | head -n 1)"
-          test -n "$DYLIB"
-          cp "$DYLIB" dist/MessengerPlus.dylib
-          BUNDLE="$(find .theos -type d -name '*.bundle' | head -n 1)"
-          if [ -n "$BUNDLE" ]; then cp -R "$BUNDLE" dist/; fi
+          DYLIB=".theos/obj/MessengerPlus.dylib"
+          BUNDLE=".theos/obj/MessengerPlus.bundle"
+          test -f "$DYLIB"
+          test -d "$BUNDLE"
+          cp -L "$DYLIB" dist/MessengerPlus.dylib
+          cp -R "$BUNDLE" dist/MessengerPlus.bundle
           file dist/MessengerPlus.dylib
+          otool -L dist/MessengerPlus.dylib
+          (cd dist && zip -qry -X LEM-Messenger-Plus-Stability.zip MessengerPlus.dylib MessengerPlus.bundle)
       - uses: actions/upload-artifact@v4
         with:
-          name: LEM-Messenger-Plus-Beta2-Preview
-          path: dist/
+          name: LEM-Messenger-Plus-Beta2-Stability
+          path: dist/LEM-Messenger-Plus-Stability.zip
           if-no-files-found: error
