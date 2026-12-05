@@ -16,6 +16,7 @@ static NSString *const kCell = @"msgp.language.row";
 /// Every language the project has translations for. Base ("") is always shown.
 static NSArray<NSDictionary<NSString *, NSString *> *> *MSGPKnownLanguages(void) {
     return @[
+        @{ kCode:@"vi",      kName:@"Tiếng Việt",         kEng:@"Vietnamese" },
         @{ kCode:@"",        kName:@"English",            kEng:@"English" },
         @{ kCode:@"ar",      kName:@"العربية",             kEng:@"Arabic" },
         @{ kCode:@"bn",      kName:@"বাংলা",               kEng:@"Bengali" },
@@ -72,7 +73,7 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *MSGPKnownLanguages(void)
         for (NSDictionary *entry in MSGPKnownLanguages()) {
             NSString *code = entry[kCode];
             NSString *localization = code.length ? code : @"Base";
-            if (code.length == 0 ||
+            if ([code isEqualToString:@"vi"] || code.length == 0 ||
                 [NSBundle.msgp_resourceBundle pathForResource:@"Localizable"
                                                         ofType:@"strings"
                                                    inDirectory:nil
@@ -117,7 +118,7 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *MSGPKnownLanguages(void)
 }
 
 - (NSString *)currentCode {
-    return [MSGPPrefs.shared stringForKey:MSGPKeyLanguage] ?: @"";
+    return [MSGPPrefs.shared stringForKey:MSGPKeyLanguage] ?: @"vi";
 }
 
 #pragma mark - Table
