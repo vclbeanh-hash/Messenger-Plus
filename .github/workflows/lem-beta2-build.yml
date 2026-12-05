@@ -14,28 +14,23 @@ jobs:
           submodules: recursive
       - name: Install Theos
         run: |
-          brew install ldid
+          brew install ldid dpkg
           git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
           SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
           mkdir -p "$HOME/theos/sdks"
           ln -s "$SDK" "$HOME/theos/sdks/$(basename "$SDK")"
       - name: Compile tweak
-        run: make -j2 FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
-      - name: Collect dylib
+        run: python3 build.py --rootless --trollfools --no-ipa
+      - name: Collect packages
         run: |
           mkdir -p dist
-          DYLIB=".theos/obj/MessengerPlus.dylib"
-          BUNDLE=".theos/obj/MessengerPlus.bundle"
-          test -f "$DYLIB"
-          test -d "$BUNDLE"
-          cp -L "$DYLIB" dist/MessengerPlus.dylib
-          cp -R "$BUNDLE" dist/MessengerPlus.bundle
-          file dist/MessengerPlus.dylib
-          otool -L dist/MessengerPlus.dylib
-          (cd dist && zip -qry -X LEM-Messenger-Plus-Stability.zip MessengerPlus.dylib MessengerPlus.bundle)
+          cp packages/*rootless.deb dist/
+          cp packages/*TrollFools.zip dist/
+          echo 'For non-jailbroken iOS, use the rootless DEB with a sideload injector that supplies the hook runtime (e.g. upstream cyan pipeline). The standalone TrollFools ZIP requires its supported injection runtime.' > dist/INSTALL.txt
+          otool -L .theos/obj/MessengerPlus.dylib
       - uses: actions/upload-artifact@v4
         with:
-          name: LEM-Messenger-Plus-Beta2-Stability
-          path: dist/LEM-Messenger-Plus-Stability.zip
+          name: LEM-Messenger-Plus-Beta2-Packages
+          path: dist/
           if-no-files-found: error
