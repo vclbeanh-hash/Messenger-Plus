@@ -27,6 +27,8 @@ static NSString *const kSuiteName = @"com.shajon.msgplus";
 + (NSDictionary<NSString *, id> *)defaultValues {
     // A fresh install arrives with the features already on.
     return @{
+        @"lemAutoReplyEnabled" : @NO,
+        @"lemAutoReplyMessage" : @"Mình vừa online, mình sẽ trả lời bạn sớm nhé!",
         MSGPKeyHideMetaAI : @YES,
         MSGPKeyHideAlsoFromMeta : @YES,
         // The one exception: this turns on paid subscriber UI the servers have
