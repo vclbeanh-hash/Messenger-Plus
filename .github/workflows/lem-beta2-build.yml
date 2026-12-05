@@ -1,0 +1,38 @@
+name: LEM Beta 2 - Build tweak
+on:
+  push:
+    branches: [lem-beta2]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install Theos
+        run: |
+          brew install ldid
+          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          mkdir -p "$HOME/theos/sdks"
+          ln -s "$SDK" "$HOME/theos/sdks/$(basename "$SDK")"
+      - name: Compile tweak
+        run: make -j2 FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+      - name: Collect dylib
+        run: |
+          mkdir -p dist
+          DYLIB="$(find .theos -type f -name MessengerPlus.dylib | head -n 1)"
+          test -n "$DYLIB"
+          cp "$DYLIB" dist/MessengerPlus.dylib
+          BUNDLE="$(find .theos -type d -name '*.bundle' | head -n 1)"
+          if [ -n "$BUNDLE" ]; then cp -R "$BUNDLE" dist/; fi
+          file dist/MessengerPlus.dylib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LEM-Messenger-Plus-Beta2-Preview
+          path: dist/
+          if-no-files-found: error
