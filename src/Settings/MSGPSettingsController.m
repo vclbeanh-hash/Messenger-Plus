@@ -599,8 +599,7 @@ static NSDictionary *MSGPSection(NSString *footer, NSArray *rows) {
 static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
     return @[
         @{ kRowTitle : @"LEM Auto Reply", kRowDesc : @"Thiết lập và kiểm tra tương thích", kRowIcon : @"bubble.left.and.bubble.right", kRowCategory : @[
-            MSGPSection(@"Beta 2 Preview: chỉ chẩn đoán, chưa tự gửi tin nhắn.", @[
-                MSGPSwitchRow(@"lemAutoReplyEnabled", @"Kiểm tra khi mở Messenger", @"Dò tên API, không gửi tin", @"bolt"),
+            MSGPSection(@"Beta 2 Stability: chỉ chẩn đoán thủ công, chưa tự gửi tin nhắn.", @[
                 MSGPActionRow(@"lemReplyEdit", @"Nội dung phản hồi", @"Lưu nội dung trên máy", @"text.bubble", NO),
                 MSGPActionRow(@"lemReplyExport", @"Xuất nhật ký tương thích", @"Chỉ thông tin lớp và hàm, không chứa nội dung chat", @"doc.text", NO),
             ]),
