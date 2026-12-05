@@ -75,9 +75,6 @@ static const void *kMSGPSwitchConfirmKey = &kMSGPSwitchConfirmKey;
 static BOOL MSGPRowGatesOtherRows(NSString *key);
 
 static NSString *const kCellIdentifier = @"msgp.settings.row";
-static NSString *const kTelegramURL    = @"https://t.me/ReFacebookPlus";
-static NSString *const kGitHubOwner    = @"shajon-dev";
-static NSString *const kGitHubURL      = @"https://github.com/shajon-dev/Messenger-Plus";
 
 // The row follows contentView's own layout margins, the guide system cells lay
 // out against, so it tracks whatever inset UIKit draws the card with. This is
@@ -536,12 +533,6 @@ static NSDictionary *MSGPActionRow(NSString *action, NSString *title, NSString *
     if (danger) row[kRowDanger] = @YES;
     return row;
 }
-static NSDictionary *MSGPInfoRow(NSString *title, NSString *value, NSString *icon, NSString *link) {
-    NSMutableDictionary *row = [@{ kRowType : kTypeInfo, kRowTitle : title,
-                                   kRowValue : value, kRowIcon : icon } mutableCopy];
-    if (link.length) row[kRowLink] = link;
-    return row;
-}
 /// The launch switch decides whether the schedule row is frozen.
 static BOOL MSGPRowGatesOtherRows(NSString *key) {
     return [key isEqualToString:MSGPKeyAutoClearCache];
@@ -605,7 +596,7 @@ static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
             ]),
         ]},
         @{ kRowTitle : MSGPL(@"cat.appearance.title"), kRowDesc : MSGPL(@"cat.appearance.summary"),
-           kRowIcon : @"magic", kRowCategory : @[
+           kRowIcon : @"paintbrush", kRowCategory : @[
             MSGPSection(nil, @[
                 MSGPActionRow(kActionAppIcon, MSGPL(@"row.appicon.title"),
                               MSGPL(@"row.appicon.desc"), @"app.badge", NO),
@@ -664,7 +655,7 @@ static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
             ]),
         ]},
         @{ kRowTitle : MSGPL(@"cat.privacy.title"), kRowDesc : MSGPL(@"cat.privacy.summary"),
-           kRowIcon : @"incognito", kRowCategory : @[
+           kRowIcon : @"lock.shield", kRowCategory : @[
             MSGPSection(nil, @[
                 MSGPSwitchRow(MSGPKeyNoScreenshotDetection, MSGPL(@"row.noscreenshot.title"),
                               MSGPL(@"row.noscreenshot.desc"), @"camera.viewfinder"),
@@ -673,7 +664,7 @@ static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
             ]),
         ]},
         @{ kRowTitle : MSGPL(@"cat.general.title"), kRowDesc : MSGPL(@"cat.general.summary"),
-           kRowIcon : @"setting", kRowCategory : @[
+           kRowIcon : @"gearshape", kRowCategory : @[
             // One card per concern: how the app behaves, the cache, then the
             // two that act on the tweak itself.
             MSGPSection(nil, @[
@@ -699,6 +690,7 @@ static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
                               @"hand.wave.fill", NO),
                 MSGPActionRow(kActionReset, MSGPL(@"row.reset.title"), nil,
                               @"arrow.counterclockwise", YES),
+                MSGPActionRow(kActionSuspend, MSGPL(@"row.suspend.title"), MSGPL(@"row.suspend.desc"), @"power", NO),
             ]),
         ]},
     ];
@@ -768,6 +760,10 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
     if ([action isEqualToString:@"lemReplyEdit"]) { LEMAutoReplyEdit(self); return; }
     if ([action isEqualToString:@"lemReplyExport"]) { LEMAutoReplyExport(self); return; }
 
+    if ([action isEqualToString:kActionSuspend]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ exit(0); });
+        return;
+    }
     if ([action isEqualToString:kActionReset]) {
         [self confirmReset];
         return;
@@ -887,7 +883,7 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = MSGPL(@"nav.settings");
+    self.title = @"LEM Messenger Plus";
     self.navigationItem.leftBarButtonItem =
         [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose
                                                       target:self action:@selector(dismissSettings)];
@@ -913,40 +909,9 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
         }];
     }
 
-    // Versions are auto-detected, never hardcoded: Messenger's from the host
-    // app's Info.plist, ours from the control file (via the MSGP_VERSION macro).
-    NSString *msgrVersion =
-        [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"-";
-    NSString *osVersion = [NSString stringWithFormat:@"%@ %@",
-                           UIDevice.currentDevice.systemName,
-                           UIDevice.currentDevice.systemVersion];
-
+    // Compact menu: details and maintenance live inside categories.
     NSMutableArray *sections = [NSMutableArray array];
-
-    // Omitted entirely while the catalog is empty, so the skeleton does not
-    // show an empty card above the info card.
     if (categoryRows.count) [sections addObject:categoryRows];
-
-    [sections addObject:@[
-        MSGPInfoRow(MSGPL(@"info.developer"), @"S. SHAJON", @"people", nil),
-        MSGPInfoRow(MSGPL(@"info.telegram"), @"@ReFacebookPlus", @"telegram", kTelegramURL),
-        MSGPInfoRow(MSGPL(@"info.github"), kGitHubOwner, @"github", kGitHubURL),
-        MSGPInfoRow(MSGPL(@"info.plusVersion"), MSGP_VERSION, @"logo", nil),
-        MSGPInfoRow(MSGPL(@"info.appVersion"), msgrVersion, @"message.fill", nil),
-        MSGPInfoRow(MSGPL(@"info.iosVersion"), osVersion, @"gear", nil),
-        MSGPInfoRow(MSGPL(@"info.deviceName"), MSGPDeviceDisplayName(), @"iphone", nil),
-    ]];
-
-    // Reset sits here rather than inside a category, so it stays reachable
-    // whatever the catalog holds. Suspend is below it because several options
-    // only take effect on a fresh launch, and this is the one-tap way to
-    // force-close the app.
-    [sections addObject:@[
-        MSGPActionRow(kActionReset, MSGPL(@"row.reset.title"), nil,
-                      @"arrow.counterclockwise", YES),
-        MSGPActionRow(kActionSuspend, MSGPL(@"row.suspend.title"), MSGPL(@"row.suspend.desc"),
-                      @"power", NO),
-    ]];
 
     _sections = sections;
 }
