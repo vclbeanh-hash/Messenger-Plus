@@ -9,35 +9,63 @@ static NSString *const Message = @"lemAutoReplyMessage";
 static BOOL scanning;
 static NSString *report;
 
-// Metadata only; do not invoke any discovered methods or access chat records.
+// Metadata only; do not invoke discovered methods or access chat records.
 static NSString *LEMDiagnostic(void) {
-    NSMutableString *out = [NSMutableString stringWithFormat:@"LEM Auto Reply Beta 2 Preview\nApp: %@\niOS: %@\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"], NSProcessInfo.processInfo.operatingSystemVersionString];
+    NSMutableString *out = [NSMutableString stringWithFormat:@"LEM Auto Reply Diagnostic v3\nApp: %@\niOS: %@\n", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"], NSProcessInfo.processInfo.operatingSystemVersionString];
     unsigned count = 0;
     Class *classes = objc_copyClassList(&count);
-    NSUInteger lines = 0;
-    NSString *prefix = [NSBundle.mainBundle.bundlePath stringByAppendingString:@"/"];
-    for (unsigned i=0; i<count && lines<1500; i++) {
-        Class c = classes[i];
-        NSString *name = NSStringFromClass(c);
-        NSString *lower = name.lowercaseString;
-        if (![lower containsString:@"messag"] && ![lower containsString:@"thread"] && ![lower containsString:@"conversation"] && ![lower containsString:@"inbox"]) continue;
-        const char *image = class_getImageName(c);
-        if (!image || ![[@(image) stringByStandardizingPath] hasPrefix:prefix]) continue;
-        for (int kind=0; kind<2 && lines<1500; kind++) {
-            unsigned n=0;
-            Method *methods=class_copyMethodList(kind ? object_getClass(c) : c, &n);
-            for (unsigned j=0; j<n && lines<1500; j++) {
-                NSString *sel=NSStringFromSelector(method_getName(methods[j]));
-                NSString *s=sel.lowercaseString;
-                if (![s containsString:@"send"] && ![s containsString:@"unread"] && ![s containsString:@"incoming"] && ![s containsString:@"latestmessage"] && ![s containsString:@"lastmessage"] && ![s containsString:@"threadlist"]) continue;
-                [out appendFormat:@"%@ %@ %@ %s\n", kind ? @"+" : @"-", name, sel, method_getTypeEncoding(methods[j]) ?: "?"];
-                lines++;
+    NSUInteger lines = 0, appClasses = 0, methodsScanned = 0, missingImage = 0;
+    NSString *root = [[NSBundle.mainBundle.bundlePath stringByResolvingSymlinksInPath] stringByStandardizingPath];
+    NSString *prefix = [root stringByAppendingString:@"/"];
+    NSString *appComponent = [NSString stringWithFormat:@"/%@/", root.lastPathComponent];
+    NSMutableDictionary<NSString *, NSNumber *> *images = [NSMutableDictionary dictionary];
+    for (unsigned i = 0; i < count; i++) {
+        @autoreleasepool {
+            Class cls = classes[i];
+            const char *image = class_getImageName(cls);
+            if (!image) { missingImage++; continue; }
+            NSString *path = [[NSString stringWithUTF8String:image] stringByStandardizingPath];
+            if (!path.length) { missingImage++; continue; }
+            NSString *resolved = [path stringByResolvingSymlinksInPath];
+            if (![resolved hasPrefix:prefix] && ![path containsString:appComponent]) continue;
+            appClasses++;
+            NSString *leaf = path.lastPathComponent;
+            images[leaf] = @([images[leaf] unsignedIntegerValue] + 1);
+            if (lines >= 1500) continue;
+            // Obfuscated and abbreviated class names are common: inspect selector names
+            // instead of requiring English words in the class name.
+            for (int kind = 0; kind < 2 && lines < 1500; kind++) {
+                unsigned n = 0;
+                Class target = kind ? object_getClass(cls) : cls;
+                if (!target) continue;
+                Method *methods = class_copyMethodList(target, &n);
+                methodsScanned += n;
+                for (unsigned j = 0; j < n && lines < 1500; j++) {
+                    NSString *sel = NSStringFromSelector(method_getName(methods[j]));
+                    NSString *lower = sel.lowercaseString;
+                    if (![lower containsString:@"sendmessage"] &&
+                        ![lower containsString:@"sendtext"] &&
+                        ![lower containsString:@"unread"] &&
+                        ![lower containsString:@"incomingmessage"] &&
+                        ![lower containsString:@"latestmessage"] &&
+                        ![lower containsString:@"lastmessage"] &&
+                        ![lower containsString:@"threadlist"] &&
+                        ![lower containsString:@"composemessage"] &&
+                        ![lower containsString:@"replytomessage"]) continue;
+                    [out appendFormat:@"%@ %@ %@ %s [%@]\n", kind ? @"+" : @"-", NSStringFromClass(cls), sel, method_getTypeEncoding(methods[j]) ?: "?", leaf];
+                    lines++;
+                }
+                free(methods);
             }
-            free(methods);
         }
     }
     free(classes);
-    [out appendFormat:@"\nMatches: %lu\nNo messages sent.\n", (unsigned long)lines];
+    [out appendFormat:@"\nClasses in runtime: %u\nApp-owned classes: %lu\nClasses without image: %lu\nMethods inspected: %lu\nMatches: %lu%@\n", count, (unsigned long)appClasses, (unsigned long)missingImage, (unsigned long)methodsScanned, (unsigned long)lines, lines >= 1500 ? @" (capped)" : @""];
+    [out appendString:@"\nApp image class counts:\n"];
+    for (NSString *name in [[images allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
+        [out appendFormat:@"%@: %@\n", name, images[name]];
+    }
+    [out appendString:@"No messages read or sent.\n"];
     return out;
 }
 static void LEMScan(void (^completion)(NSString *)) {
