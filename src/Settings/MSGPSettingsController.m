@@ -21,6 +21,7 @@
 #import "MSGPUpdateChecker.h"
 #import "MSGPWelcomeController.h"
 #import "MSGPPrefs.h"
+#import "LEMAutoReply.h"
 #import "MSGPResources.h"
 #import "MSGPAlert.h"
 #import "MSGPSheet.h"
@@ -597,6 +598,13 @@ static NSDictionary *MSGPSection(NSString *footer, NSArray *rows) {
 /// decides the order they are shown in.
 static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
     return @[
+        @{ kRowTitle : @"LEM Auto Reply", kRowDesc : @"Thiết lập và kiểm tra tương thích", kRowIcon : @"bubble.left.and.bubble.right", kRowCategory : @[
+            MSGPSection(@"Beta 2 Preview: chỉ chẩn đoán, chưa tự gửi tin nhắn.", @[
+                MSGPSwitchRow(@"lemAutoReplyEnabled", @"Kiểm tra khi mở Messenger", @"Dò tên API, không gửi tin", @"bolt"),
+                MSGPActionRow(@"lemReplyEdit", @"Nội dung phản hồi", @"Lưu nội dung trên máy", @"text.bubble", NO),
+                MSGPActionRow(@"lemReplyExport", @"Xuất nhật ký tương thích", @"Chỉ thông tin lớp và hàm, không chứa nội dung chat", @"doc.text", NO),
+            ]),
+        ]},
         @{ kRowTitle : MSGPL(@"cat.appearance.title"), kRowDesc : MSGPL(@"cat.appearance.summary"),
            kRowIcon : @"magic", kRowCategory : @[
             MSGPSection(nil, @[
@@ -758,6 +766,8 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
     // that reaches the delegate another way, such as an accessibility action.
     if ([row[kRowDisabled] boolValue]) return;
     NSString *action = row[kRowKey];
+    if ([action isEqualToString:@"lemReplyEdit"]) { LEMAutoReplyEdit(self); return; }
+    if ([action isEqualToString:@"lemReplyExport"]) { LEMAutoReplyExport(self); return; }
 
     if ([action isEqualToString:kActionReset]) {
         [self confirmReset];
