@@ -589,9 +589,10 @@ static NSDictionary *MSGPSection(NSString *footer, NSArray *rows) {
 /// decides the order they are shown in.
 static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
     return @[
-        @{ kRowTitle : @"LEM Auto Reply", kRowDesc : @"Thiết lập và kiểm tra tương thích", kRowIcon : @"bubble.left.and.bubble.right", kRowCategory : @[
-            MSGPSection(@"Beta 2 Stability: chỉ chẩn đoán thủ công, chưa tự gửi tin nhắn.", @[
+        @{ kRowTitle : @"LEM Auto Reply", kRowDesc : @"Phản hồi nhanh và kiểm tra tương thích", kRowIcon : @"bubble.left.and.bubble.right", kRowCategory : @[
+            MSGPSection(@"Thử điền một lần vào chat do anh chọn. Anh tự bấm Gửi; chưa tự gửi hàng loạt.", @[
                 MSGPActionRow(@"lemReplyEdit", @"Nội dung phản hồi", @"Lưu nội dung trên máy", @"text.bubble", NO),
+                MSGPActionRow(@"lemReplyTest", @"Thử phản hồi một chat", @"Điền nội dung một lần, xác nhận gửi thủ công", @"paperplane", NO),
                 MSGPActionRow(@"lemReplyExport", @"Xuất nhật ký tương thích", @"Chỉ thông tin lớp và hàm, không chứa nội dung chat", @"doc.text", NO),
             ]),
         ]},
@@ -758,6 +759,7 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
     if ([row[kRowDisabled] boolValue]) return;
     NSString *action = row[kRowKey];
     if ([action isEqualToString:@"lemReplyEdit"]) { LEMAutoReplyEdit(self); return; }
+    if ([action isEqualToString:@"lemReplyTest"]) { LEMAutoReplyTest(self); return; }
     if ([action isEqualToString:@"lemReplyExport"]) { LEMAutoReplyExport(self); return; }
 
     if ([action isEqualToString:kActionSuspend]) {
