@@ -3,6 +3,7 @@
 
 #import "MSGPlus.h"
 #import "MSGPPrefs.h"
+#import "LEMAutoReply.h"
 #import "MSGPTrace.h"
 
 #import <mach-o/dyld.h>
@@ -40,6 +41,7 @@ static void MSGPImageDidLoad(const struct mach_header *header, intptr_t slide) {
     @autoreleasepool {
         // No bundle id is hardcoded, so a re-signed IPA still activates.
         (void)MSGPPrefs.shared;
+        LEMAutoReplyInstall();
 
         // Before any hook, so nothing a hook logs is wiped a moment later.
         MSGPLogClearIfDue();
