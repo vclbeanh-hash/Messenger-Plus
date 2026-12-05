@@ -159,3 +159,69 @@ void LEMAutoReplyExport(UIViewController *controller) {
         });
     }];
 }
+
+
+// One-shot, user-selected conversation test. Never send or enumerate recipients.
+static id LEMDraftViewObserver;
+static id LEMDraftFieldObserver;
+static NSUInteger LEMDraftGeneration;
+
+static void LEMCancelDraftTest(void) {
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    if (LEMDraftViewObserver) [center removeObserver:LEMDraftViewObserver];
+    if (LEMDraftFieldObserver) [center removeObserver:LEMDraftFieldObserver];
+    LEMDraftViewObserver = nil;
+    LEMDraftFieldObserver = nil;
+    LEMDraftGeneration++;
+}
+
+static BOOL LEMIsComposer(UIView *view) {
+    if (!view.window || !view.isFirstResponder) return NO;
+    BOOL composer = NO;
+    for (UIView *v = view; v; v = v.superview) {
+        NSString *name = NSStringFromClass(v.class).lowercaseString;
+        if ([name containsString:@"search"] || [name containsString:@"alert"]) return NO;
+        if ([name containsString:@"composer"] || [name containsString:@"composebar"] ||
+            [name containsString:@"messageinput"] || [name containsString:@"chatinput"]) composer = YES;
+    }
+    return composer;
+}
+
+static void LEMArmDraftTest(NSString *message) {
+    LEMCancelDraftTest();
+    NSUInteger generation = LEMDraftGeneration;
+    void (^insert)(NSNotification *) = ^(NSNotification *note) {
+        UIView *view = [note.object isKindOfClass:UIView.class] ? note.object : nil;
+        if (!view || !LEMIsComposer(view) || ![view conformsToProtocol:@protocol(UIKeyInput)]) return;
+        id<UIKeyInput> input = (id<UIKeyInput>)view;
+        if (input.hasText) return; // Never replace an existing draft.
+        LEMCancelDraftTest();
+        [input insertText:message]; // User still taps the native Send button.
+    };
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    LEMDraftViewObserver = [center addObserverForName:UITextViewTextDidBeginEditingNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:insert];
+    LEMDraftFieldObserver = [center addObserverForName:UITextFieldTextDidBeginEditingNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:insert];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 90 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (generation == LEMDraftGeneration) LEMCancelDraftTest();
+    });
+}
+
+void LEMAutoReplyTest(UIViewController *controller) {
+    NSString *message = [[MSGPPrefs.shared stringForKey:Message] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Thử phản hồi một cuộc trò chuyện" message:message.length ? [NSString stringWithFormat:@"Nội dung: %@\n\nMở đúng chat muốn thử và chạm ô nhập trống trong 90 giây. Nếu hỗ trợ, nội dung sẽ được điền một lần. Anh tự bấm Gửi để xác nhận.", message] : @"Hãy lưu nội dung phản hồi trước." preferredStyle:UIAlertControllerStyleAlert];
+    if (message.length) {
+        __weak UIViewController *weakController = controller;
+        [alert addAction:[UIAlertAction actionWithTitle:@"Bắt đầu thử" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            UIViewController *vc = weakController;
+            if (!vc) return;
+            LEMArmDraftTest(message);
+            [vc dismissViewControllerAnimated:YES completion:nil];
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Sao chép nội dung" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            LEMCancelDraftTest();
+            UIPasteboard.generalPasteboard.string = message;
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+    [controller presentViewController:alert animated:YES completion:nil];
+}
