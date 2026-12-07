@@ -5,12 +5,9 @@
 @interface NSObject (LEMGlassFactory)
 + (id)effectWithStyle:(NSInteger)style;
 @end
-static NSString *const G=@"lem.extras.glass", *const B=@"lem.extras.bubble", *const L=@"lem.extras.lockBeta3";
-static char kMenu,kGlass,kOriginal,kApplied,kSelected,kShield,kContext;
+static NSString *const G=@"lem.extras.glass", *const L=@"lem.extras.lockBeta3";
+static char kGlass,kOriginal,kShield,kContext;
 static NSUserDefaults *D(void){return NSUserDefaults.standardUserDefaults;}
-static UIColor *tone(NSInteger n){
- switch(n){case 1:return [UIColor colorWithRed:.12 green:.52 blue:.96 alpha:1];case 2:return [UIColor colorWithRed:.49 green:.27 blue:.80 alpha:1];case 3:return [UIColor colorWithRed:.80 green:.26 blue:.47 alpha:1];case 4:return [UIColor colorWithRed:.06 green:.54 blue:.37 alpha:1];case 5:return [UIColor colorWithRed:.55 green:.39 blue:.17 alpha:1];default:return nil;}
-}
 static BOOL installIMP(Class c,SEL sel,IMP newIMP,Method m){
  if(!c||!m||!newIMP)return NO;
  if(!class_addMethod(c,sel,newIMP,method_getTypeEncoding(m)))method_setImplementation(m,newIMP);
@@ -19,52 +16,76 @@ static BOOL installIMP(Class c,SEL sel,IMP newIMP,Method m){
 static void refresh(UIView *view){if(!view)return;[view setNeedsLayout];for(UIView *sub in view.subviews)refresh(sub);}
 static void applyGlass(UIView *v){
  UIVisualEffectView *fx=objc_getAssociatedObject(v,&kGlass);
- if(![D() boolForKey:G]){if(fx){[fx removeFromSuperview];objc_setAssociatedObject(v,&kGlass,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}return;}
+ if(![D() boolForKey:G]){
+  if(fx){[fx removeFromSuperview];UIColor *old=objc_getAssociatedObject(v,&kOriginal);if(old && [v.backgroundColor isEqual:UIColor.clearColor])v.backgroundColor=old;objc_setAssociatedObject(v,&kGlass,nil,1);objc_setAssociatedObject(v,&kOriginal,nil,1);}
+  return;
+ }
+ if(v.bounds.size.width<35||v.bounds.size.height<22||v.bounds.size.height>220)return;
+ for(UIView *p=v.superview;p;p=p.superview)if([p isKindOfClass:UIVisualEffectView.class]||objc_getAssociatedObject(p,&kGlass))return;
  Class cls=objc_getClass("UIGlassEffect");if(!cls||![(id)cls respondsToSelector:@selector(effectWithStyle:)])return;
- if(!fx){UIVisualEffect *effect=[(id)cls effectWithStyle:0];if(!effect)return;fx=[[UIVisualEffectView alloc]initWithEffect:effect];fx.userInteractionEnabled=NO;fx.accessibilityElementsHidden=YES;fx.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;fx.layer.cornerRadius=v.layer.cornerRadius;fx.clipsToBounds=YES;[v insertSubview:fx atIndex:0];objc_setAssociatedObject(v,&kGlass,fx,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
+ if(!fx){
+  UIVisualEffect *effect=[(id)cls effectWithStyle:0];if(!effect)return;
+  fx=[[UIVisualEffectView alloc]initWithEffect:effect];fx.userInteractionEnabled=NO;fx.accessibilityElementsHidden=YES;fx.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+  objc_setAssociatedObject(v,&kGlass,fx,1);[v insertSubview:fx atIndex:0];
+ }
+ UIColor *bg=v.backgroundColor;
+ if(bg&&CGColorGetAlpha(bg.CGColor)>.01){objc_setAssociatedObject(v,&kOriginal,bg,1);v.backgroundColor=UIColor.clearColor;}
  fx.frame=v.bounds;
+ NSString *name=NSStringFromClass(v.class);
+ BOOL pill=[name containsString:@"Pill"]||[name containsString:@"Search"]||[name containsString:@"TabBar"];
+ fx.layer.cornerRadius=pill?MIN(v.bounds.size.height*.5,30):MAX(0,v.layer.cornerRadius);
+ fx.clipsToBounds=YES;
+ if(v.subviews.firstObject!=fx)[v sendSubviewToBack:fx];
 }
-static void applyBubble(UIView *v){
- NSInteger n=[D() integerForKey:B];UIColor *prev=objc_getAssociatedObject(v,&kOriginal),*applied=objc_getAssociatedObject(v,&kApplied),*now=v.backgroundColor;
- if(!n){if(prev&&[now isEqual:applied])v.backgroundColor=prev;objc_setAssociatedObject(v,&kOriginal,nil,1);objc_setAssociatedObject(v,&kApplied,nil,1);return;}
- CGFloat r,g,b,a;if(!now||![now getRed:&r green:&g blue:&b alpha:&a]||a<.9)return;
- if(MAX(MAX(r,g),b)-MIN(MIN(r,g),b)<.25)return;
- if([now isEqual:applied]&&[objc_getAssociatedObject(v,&kSelected) integerValue]==n)return;
- if(![now isEqual:applied])objc_setAssociatedObject(v,&kOriginal,now,1);
- UIColor *c=tone(n);if(c){v.backgroundColor=c;objc_setAssociatedObject(v,&kApplied,c,1);objc_setAssociatedObject(v,&kSelected,@(n),1);}
+static BOOL viewHook(const char *name){
+ Class c=objc_getClass(name);if(!c||![c isSubclassOfClass:UIView.class])return NO;
+ SEL s=@selector(layoutSubviews);Method m=class_getInstanceMethod(c,s);if(!m)return NO;IMP old=method_getImplementation(m);
+ return installIMP(c,s,imp_implementationWithBlock(^(UIView *v){((void(*)(id,SEL))old)(v,s);applyGlass(v);}),m);
 }
-static BOOL viewHook(const char *name,BOOL bubble){
- Class c=objc_getClass(name);if(!c||![c isSubclassOfClass:UIView.class])return NO;SEL s=@selector(layoutSubviews);Method m=class_getInstanceMethod(c,s);if(!m)return NO;IMP old=method_getImplementation(m);
- return installIMP(c,s,imp_implementationWithBlock(^(UIView *v){((void(*)(id,SEL))old)(v,s);if(bubble)applyBubble(v);else applyGlass(v);}),m);
+@interface LEMModController : UITableViewController
+@end
+@implementation LEMModController
+- (void)viewDidLoad{[super viewDidLoad];self.title=@"LEM Mod";self.tableView.allowsSelection=NO;self.tableView.backgroundColor=UIColor.systemGroupedBackgroundColor;}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView{return 2;}
+- (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s{return 1;}
+- (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s{return s==0?@"GIAO DIỆN":@"BẢO MẬT";}
+- (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s{return s==0?@"Kính native cho các thanh hỗ trợ. Mở lại màn hình để áp dụng. Không đổi màu bong bóng chat.":@"Khóa màn hình chat thử nghiệm; không khóa riêng từng người, không thay thế bảo mật của Messenger.";}
+- (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)p{
+ UITableViewCell *c=[[UITableViewCell alloc]initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+ c.textLabel.text=p.section==0?@"Liquid Glass":@"Khóa chat Face ID";
+ c.detailTextLabel.text=p.section==0?@"Kính trong suốt · kiểu ChatGPT":@"Giữ nguyên cơ chế Beta 3";
+ c.imageView.image=[UIImage systemImageNamed:p.section==0?@"sparkles":@"faceid"];
+ UISwitch *sw=[UISwitch new];sw.on=[D() boolForKey:p.section==0?G:L];sw.tag=p.section;[sw addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];c.accessoryView=sw;return c;
 }
-static void openMenu(UIViewController *self,SEL s,id sender){
- if(self.presentedViewController)return;
- UIAlertController *a=[UIAlertController alertControllerWithTitle:@"LEM+ • Beta 3" message:@"Kính mở rộng và khóa màn hình chat đang thử nghiệm. Chưa hỗ trợ tự gửi hoặc khóa riêng từng người." preferredStyle:UIAlertControllerStyleAlert];
- BOOL g=[D() boolForKey:G], l=[D() boolForKey:L];
- [a addAction:[UIAlertAction actionWithTitle:g?@"Tắt Liquid Glass mở rộng":@"Bật Liquid Glass mở rộng" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[D() setBool:!g forKey:G];refresh(self.view.window);}]];
- [a addAction:[UIAlertAction actionWithTitle:l?@"Tắt khóa chat Face ID":@"Bật khóa chat Face ID (thử nghiệm)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
- if(l){[D() setBool:NO forKey:L];return;}
+- (void)change:(UISwitch *)sw{
+ if(sw.tag==0){[D() setBool:sw.on forKey:G];refresh(self.view.window);return;}
+ if(!sw.on){[D() setBool:NO forKey:L];return;}
  LAContext *ctx=[LAContext new];NSError *err=nil;
- if(![ctx canEvaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics error:&err]||ctx.biometryType!=LABiometryTypeFaceID){
- UIAlertController *m=[UIAlertController alertControllerWithTitle:@"Không thể bật Face ID" message:@"Hãy thiết lập Face ID trên iPhone trước." preferredStyle:UIAlertControllerStyleAlert];[m addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];dispatch_async(dispatch_get_main_queue(),^{[self presentViewController:m animated:YES completion:nil];});return;}
- [ctx evaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics localizedReason:@"Bật khóa màn hình chat LEM+" reply:^(BOOL ok,NSError *e){if(ok)dispatch_async(dispatch_get_main_queue(),^{[D() setBool:YES forKey:L];});}];
- }]];
- NSArray *names=@[@"Màu chat mặc định",@"Xanh dương",@"Tím",@"Hồng",@"Xanh ngọc",@"Vàng đồng"];
- for(NSInteger i=0;i<6;i++)[a addAction:[UIAlertAction actionWithTitle:names[i] style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[D() setInteger:i forKey:B];refresh(self.view.window);}]];
- [a addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
- [self presentViewController:a animated:YES completion:nil];
+ if(![ctx canEvaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics error:&err]||ctx.biometryType!=LABiometryTypeFaceID){[sw setOn:NO animated:YES];return;}
+ sw.enabled=NO;[ctx evaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics localizedReason:@"Bật khóa màn hình chat LEM Mod" reply:^(BOOL ok,NSError *e){dispatch_async(dispatch_get_main_queue(),^{[D() setBool:ok forKey:L];[sw setOn:ok animated:YES];sw.enabled=YES;});}];
 }
-static void addMenu(UIViewController *self){
- UINavigationItem *nav=self.navigationItem;if(!nav)return;
- UIBarButtonItem *button=objc_getAssociatedObject(self,&kMenu);
- if(!button){button=[[UIBarButtonItem alloc]initWithTitle:@"LEM+" style:UIBarButtonItemStylePlain target:self action:@selector(lemExtrasOpen:)];objc_setAssociatedObject(self,&kMenu,button,1);}
- NSArray *items=nav.rightBarButtonItems?:@[];
- if(![items containsObject:button])[nav setRightBarButtonItems:[@[button] arrayByAddingObjectsFromArray:items] animated:NO];
+@end
+static void addMenuRow(id vc){
+ Ivar iv=class_getInstanceVariable([vc class],"_sections");if(!iv)return;
+ NSArray *sections=object_getIvar(vc,iv);
+ if(![sections isKindOfClass:NSArray.class]||!sections.count||![sections[0] isKindOfClass:NSArray.class])return;
+ NSMutableArray *rows=[sections[0] mutableCopy];NSUInteger index=rows.count;
+ for(NSUInteger i=0;i<rows.count;i++){NSDictionary *r=rows[i];if(![r isKindOfClass:NSDictionary.class])continue;if([r[@"key"] isEqual:@"lem.mod"])return;if([r[@"icon"] isEqual:@"magic"]||[r[@"title"] isEqual:@"Giao diện"]||[r[@"title"] isEqual:@"Appearance"])index=i+1;}
+ [rows insertObject:@{@"type":@"catnav",@"key":@"lem.mod",@"title":@"LEM Mod",@"desc":@"Liquid Glass và khóa chat Face ID",@"icon":@"sparkles",@"category":@[]} atIndex:MIN(index,rows.count)];
+ NSMutableArray *all=[sections mutableCopy];all[0]=rows;
+ @try{[vc setValue:all forKey:@"sections"];}@catch(NSException *e){NSLog(@"[LEM Mod] menu insertion unavailable");}
 }
 static void menuHook(void){
- Class c=objc_getClass("MSGPSettingsMenuController");if(!c)return;class_addMethod(c,@selector(lemExtrasOpen:),(IMP)openMenu,"v@:@");
- SEL s=@selector(viewDidAppear:);Method m=class_getInstanceMethod(c,s);if(!m)return;IMP old=method_getImplementation(m);
- installIMP(c,s,imp_implementationWithBlock(^(UIViewController *vc,BOOL animated){((void(*)(id,SEL,BOOL))old)(vc,s,animated);addMenu(vc);}),m);
+ Class c=objc_getClass("MSGPSettingsMenuController");if(!c)return;
+ SEL rebuild=NSSelectorFromString(@"rebuild");Method m=class_getInstanceMethod(c,rebuild);
+ SEL select=@selector(tableView:didSelectRowAtIndexPath:);Method n=class_getInstanceMethod(c,select);
+ if(!m||!n)return;IMP prev=method_getImplementation(m),next=method_getImplementation(n);
+ installIMP(c,rebuild,imp_implementationWithBlock(^(id vc){((void(*)(id,SEL))prev)(vc,rebuild);addMenuRow(vc);}),m);
+ installIMP(c,select,imp_implementationWithBlock(^(UIViewController *vc,UITableView *t,NSIndexPath *p){
+ Ivar iv=class_getInstanceVariable([vc class],"_sections");NSArray *sections=iv?object_getIvar(vc,iv):nil;
+ if(p.section<sections.count&&p.row<[sections[p.section] count]&&[sections[p.section][p.row][@"key"] isEqual:@"lem.mod"]){[t deselectRowAtIndexPath:p animated:YES];[vc.navigationController pushViewController:[[LEMModController alloc]initWithStyle:UITableViewStyleInsetGrouped] animated:YES];return;}
+ ((void(*)(id,SEL,id,id))next)(vc,select,t,p);
+ }),n);
 }
 static void auth(UIViewController *vc);
 static void retry(id vc,SEL s,id sender){auth(vc);}
@@ -94,10 +115,10 @@ static BOOL chatHook(const char *name){
  return installIMP(c,after,imp_implementationWithBlock(^(UIViewController *vc,BOOL animated){((void(*)(id,SEL,BOOL))next)(vc,after,animated);cover(vc);auth(vc);}),n);
 }
 __attribute__((constructor)) static void install(void){dispatch_async(dispatch_get_main_queue(), ^{
+ [D() removeObjectForKey:@"lem.extras.bubble"];
  menuHook();
- BOOL a=viewHook("LSComposerView",NO),b=viewHook("MSGThreadComposerBarPillView",NO),c=viewHook("HCHKitChatScreen.HCHKitChatComposerBackdropView",NO);
- viewHook("UINavigationBar",NO);viewHook("UITabBar",NO);viewHook("MSGMessageBubbleView",YES);
- BOOL locked=chatHook("MSGThreadViewController");
- if(!locked)locked=chatHook("HCHKitChatScreen.HCHKitChatViewController");
- NSLog(@"[LEM Beta3] menu=%@ glass=%d/%d/%d chat=%d",objc_getClass("MSGPSettingsMenuController"),a,b,c,locked);
+ const char *targets[]={"MSGThreadComposerBarPillView","LSComposerTopSheetPopoverBackgroundView","HCHKitChatScreen.HCHKitChatComposerBackdropView","HCHKitChatScreen.HCHKitChatHeaderBackdrop","MDSModernTabBarView","MDSAdaptiveNavigationBarView.MDSAdaptiveNavigationBarView","MDSNavigationBarView","MDSSearchBar","MSGUniversalUISearchBar","MSGInboxUnitPositionSearchBar"};
+ NSUInteger hits=0;for(NSUInteger i=0;i<sizeof(targets)/sizeof(targets[0]);i++)if(viewHook(targets[i]))hits++;
+ BOOL locked=chatHook("MSGThreadViewController");if(!locked)locked=chatHook("HCHKitChatScreen.HCHKitChatViewController");
+ NSLog(@"[LEM Mod Beta4] glass=%lu chat=%d",(unsigned long)hits,locked);
  });}
