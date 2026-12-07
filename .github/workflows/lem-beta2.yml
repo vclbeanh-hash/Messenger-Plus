@@ -1,4 +1,4 @@
-name: LEM Mod Beta 32 Opus Native
+name: LEM Mod Beta 33 Ogg Opus
 on:
   push:
     branches: [lem-beta2-build]
@@ -10,15 +10,22 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Build libopus 1.5.2 for iOS
+        run: |
+          curl --fail --location --retry 2 https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz -o /tmp/opus.tar.gz
+          tar xzf /tmp/opus.tar.gz -C /tmp
+          cmake -S /tmp/opus-1.5.2 -B /tmp/opus-ios -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.1 -DCMAKE_BUILD_TYPE=Release -DOPUS_BUILD_SHARED_LIBRARY=OFF -DOPUS_BUILD_TESTING=OFF -DOPUS_BUILD_PROGRAMS=OFF -DBUILD_SHARED_LIBS=OFF
+          cmake --build /tmp/opus-ios --config Release --parallel 4
+          test -f /tmp/opus-ios/libopus.a
       - name: Compile iOS arm64 dylib
         run: |
           mkdir -p out
           SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
-          xcrun --sdk iphoneos clang -target arm64-apple-ios15.1 -isysroot "$SDK" -fobjc-arc -fblocks -Os -dynamiclib -framework AVFoundation -framework UIKit -framework Foundation -framework LocalAuthentication -framework CoreGraphics -framework QuartzCore -Wl,-install_name,@rpath/LemExtras.dylib lem-beta2/LemExtras.m -o out/LemExtras.dylib
+          xcrun --sdk iphoneos clang -target arm64-apple-ios15.1 -isysroot "$SDK" -fobjc-arc -fblocks -Os -dynamiclib -framework AVFoundation -framework UIKit -framework Foundation -framework LocalAuthentication -framework CoreGraphics -framework QuartzCore -Wl,-install_name,@rpath/LemExtras.dylib -I/tmp/opus-1.5.2/include lem-beta2/LemExtras.m /tmp/opus-ios/libopus.a -o out/LemExtras.dylib
           xcrun vtool -show-build out/LemExtras.dylib
           otool -L out/LemExtras.dylib
       - uses: actions/upload-artifact@v4
         with:
-          name: LemExtras-Beta32-OpusNative
+          name: LemExtras-Beta33-OggOpus
           path: out/LemExtras.dylib
           if-no-files-found: error
