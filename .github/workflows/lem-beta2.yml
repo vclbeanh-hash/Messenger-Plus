@@ -1,4 +1,4 @@
-name: LEM Mod Beta 16 Privacy
+name: LEM Mod Beta 17 Face ID
 on:
   push:
     branches: [lem-beta2-build]
@@ -19,6 +19,6 @@ jobs:
           otool -L out/LemExtras.dylib
       - uses: actions/upload-artifact@v4
         with:
-          name: LemExtras-Beta16-Privacy
+          name: LemExtras-Beta17-FaceID
           path: out/LemExtras.dylib
           if-no-files-found: error
