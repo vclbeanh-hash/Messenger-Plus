@@ -1,0 +1,24 @@
+name: LEM Beta 2 companion
+on:
+  push:
+    branches: [lem-beta2-build]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile iOS arm64 dylib
+        run: |
+          mkdir -p out
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun --sdk iphoneos clang -target arm64-apple-ios15.1 -isysroot "$SDK" -fobjc-arc -fblocks -Os -dynamiclib -framework UIKit -framework Foundation -Wl,-install_name,@rpath/LemExtras.dylib lem-beta2/LemExtras.m -o out/LemExtras.dylib
+          xcrun vtool -show-build out/LemExtras.dylib
+          otool -L out/LemExtras.dylib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LemExtras-Beta2
+          path: out/LemExtras.dylib
+          if-no-files-found: error
