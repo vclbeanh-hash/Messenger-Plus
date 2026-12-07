@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <AVFoundation/AVFoundation.h>
 #import <LocalAuthentication/LocalAuthentication.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
@@ -516,20 +517,162 @@ static void resetIndividual(UIViewController *vc){
  [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];[vc presentViewController:a animated:YES completion:nil];
 }
 
+
+static NSString *const LVVoice=@"lem.voice24.voice",*const LVSpeed=@"lem.voice24.speed",*const LVMood=@"lem.voice24.mood";
+@interface LEMVoiceStudio : UIViewController <UITextViewDelegate,AVAudioPlayerDelegate>
+@property(nonatomic,strong) UITextView *entry;
+@property(nonatomic,strong) UISegmentedControl *voices,*moods;
+@property(nonatomic,strong) UISlider *speed;
+@property(nonatomic,strong) UILabel *rateLabel,*status;
+@property(nonatomic,strong) UIButton *createButton,*listenButton,*shareButton,*clearButton;
+@property(nonatomic,strong) AVSpeechSynthesizer *synth;
+@property(nonatomic,strong) AVAudioPlayer *player;
+@property(nonatomic,strong) NSURL *audioURL;
+@property(nonatomic,assign) BOOL creating;
+@property(nonatomic,assign) NSUInteger generation;
+@end
+@implementation LEMVoiceStudio
+- (UILabel *)caption:(NSString *)t{
+ UILabel *v=[UILabel new];v.text=t;v.font=[UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];v.textColor=UIColor.secondaryLabelColor;v.numberOfLines=0;return v;
+}
+- (UIButton *)action:(NSString *)title icon:(NSString *)icon selector:(SEL)sel prominent:(BOOL)primary{
+ UIButtonConfiguration *config=primary?[UIButtonConfiguration filledButtonConfiguration]:[UIButtonConfiguration tintedButtonConfiguration];
+ config.title=title;config.image=[UIImage systemImageNamed:icon];config.imagePadding=8;config.cornerStyle=UIButtonConfigurationCornerStyleLarge;
+ config.contentInsets=NSDirectionalEdgeInsetsMake(12,12,12,12);
+ UIButton *b=[UIButton buttonWithConfiguration:config primaryAction:nil];[b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];return b;
+}
+- (void)viewDidLoad{
+ [super viewDidLoad];self.title=@"LEM Voice Studio";self.view.backgroundColor=UIColor.systemGroupedBackgroundColor;
+ [D() registerDefaults:@{LVVoice:@0,LVSpeed:@1.0,LVMood:@1}];
+ UIScrollView *sc=[UIScrollView new];sc.translatesAutoresizingMaskIntoConstraints=NO;sc.keyboardDismissMode=UIScrollViewKeyboardDismissModeInteractive;[self.view addSubview:sc];
+ UIStackView *stack=[UIStackView new];stack.axis=UILayoutConstraintAxisVertical;stack.spacing=14;stack.translatesAutoresizingMaskIntoConstraints=NO;[sc addSubview:stack];
+ [NSLayoutConstraint activateConstraints:@[[sc.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],[sc.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor],[sc.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],[sc.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],[stack.topAnchor constraintEqualToAnchor:sc.contentLayoutGuide.topAnchor constant:20],[stack.bottomAnchor constraintEqualToAnchor:sc.contentLayoutGuide.bottomAnchor constant:-24],[stack.leadingAnchor constraintEqualToAnchor:sc.contentLayoutGuide.leadingAnchor constant:20],[stack.trailingAnchor constraintEqualToAnchor:sc.contentLayoutGuide.trailingAnchor constant:-20],[stack.widthAnchor constraintEqualToAnchor:sc.frameLayoutGuide.widthAnchor constant:-40]]];
+ UILabel *head=[UILabel new];head.text=@"Tạo giọng nói";head.font=[UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];head.textColor=UIColor.labelColor;[stack addArrangedSubview:head];
+ [stack addArrangedSubview:[self caption:@"Giọng tổng hợp iOS • Tiếng Việt • Không gửi văn bản lên máy chủ. Chất lượng phụ thuộc bộ giọng cài trên máy, chưa phải giọng ChatGPT."]];
+ [stack addArrangedSubview:[self caption:@"Nội dung (tối đa 1.000 ký tự)"]];
+ self.entry=[UITextView new];self.entry.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];self.entry.text=@"Chào anh, hôm nay anh có khỏe không?";self.entry.backgroundColor=UIColor.secondarySystemGroupedBackgroundColor;self.entry.layer.cornerRadius=14;self.entry.textContainerInset=UIEdgeInsetsMake(12,10,12,10);self.entry.delegate=self;
+ [stack addArrangedSubview:self.entry];[self.entry.heightAnchor constraintGreaterThanOrEqualToConstant:120].active=YES;
+ [stack addArrangedSubview:[self caption:@"Chất giọng"]];
+ self.voices=[[UISegmentedControl alloc]initWithItems:@[@"Nữ ngọt",@"Nữ nhẹ",@"Nam ấm",@"Nam trầm"]];
+ self.voices.selectedSegmentIndex=MIN(3,MAX(0,[D() integerForKey:LVVoice]));[self.voices addTarget:self action:@selector(settingsChanged) forControlEvents:UIControlEventValueChanged];[stack addArrangedSubview:self.voices];
+ [stack addArrangedSubview:[self caption:@"Phong cách (điều chỉnh nhịp và cao độ)"]];
+ self.moods=[[UISegmentedControl alloc]initWithItems:@[@"Tự nhiên",@"Dịu dàng",@"Vui vẻ"]];
+ self.moods.selectedSegmentIndex=MIN(2,MAX(0,[D() integerForKey:LVMood]));[self.moods addTarget:self action:@selector(settingsChanged) forControlEvents:UIControlEventValueChanged];[stack addArrangedSubview:self.moods];
+ self.rateLabel=[self caption:@"Tốc độ: 1.0x"];[stack addArrangedSubview:self.rateLabel];
+ self.speed=[UISlider new];self.speed.minimumValue=.7;self.speed.maximumValue=1.3;self.speed.value=MIN(1.3,MAX(.7,[D() doubleForKey:LVSpeed]));[self.speed addTarget:self action:@selector(settingsChanged) forControlEvents:UIControlEventValueChanged];[stack addArrangedSubview:self.speed];
+ self.createButton=[self action:@"Tạo âm thanh" icon:@"waveform" selector:@selector(generate) prominent:YES];[stack addArrangedSubview:self.createButton];
+ self.listenButton=[self action:@"Nghe thử" icon:@"play.fill" selector:@selector(listen) prominent:NO];[stack addArrangedSubview:self.listenButton];
+ self.shareButton=[self action:@"Chia sẻ / lưu file" icon:@"square.and.arrow.up" selector:@selector(shareAudio) prominent:NO];[stack addArrangedSubview:self.shareButton];
+ self.clearButton=[self action:@"Xóa bản âm thanh" icon:@"trash" selector:@selector(clearAudio) prominent:NO];[stack addArrangedSubview:self.clearButton];
+ self.status=[self caption:@"Chưa tạo âm thanh."];[stack addArrangedSubview:self.status];
+ [stack addArrangedSubview:[self caption:@"File có lời báo giọng tổng hợp ở đầu. Không tự gửi tin nhắn, không sửa micro, không đổi giọng cuộc gọi."]];
+ [self updateControls];
+}
+- (void)updateControls{
+ self.rateLabel.text=[NSString stringWithFormat:@"Tốc độ: %.1fx",self.speed.value];
+ self.createButton.enabled=!self.creating;self.listenButton.enabled=!self.creating&&self.audioURL!=nil;self.shareButton.enabled=!self.creating&&self.audioURL!=nil;self.clearButton.enabled=self.creating||self.audioURL!=nil;
+ self.voices.enabled=!self.creating;self.moods.enabled=!self.creating;self.speed.enabled=!self.creating;self.entry.editable=!self.creating;
+}
+- (void)invalidateAudio{
+ self.generation++;[self.synth stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];self.synth=nil;
+ [self.player stop];self.player=nil;self.creating=NO;
+ if(self.audioURL){[NSFileManager.defaultManager removeItemAtURL:self.audioURL error:nil];self.audioURL=nil;}
+ [self updateControls];
+}
+- (void)settingsChanged{
+ [D() setInteger:self.voices.selectedSegmentIndex forKey:LVVoice];[D() setInteger:self.moods.selectedSegmentIndex forKey:LVMood];[D() setDouble:self.speed.value forKey:LVSpeed];
+ [self invalidateAudio];self.status.text=@"Đã đổi cài đặt. Tạo âm thanh mới.";
+}
+- (void)textViewDidChange:(UITextView *)textView{[self invalidateAudio];self.status.text=@"Đã đổi nội dung. Tạo âm thanh mới.";}
+- (AVSpeechSynthesisVoice *)bestVoice:(BOOL)female{
+ AVSpeechSynthesisVoice *best=nil;
+ AVSpeechSynthesisVoiceGender target=female?AVSpeechSynthesisVoiceGenderFemale:AVSpeechSynthesisVoiceGenderMale;
+ for(AVSpeechSynthesisVoice *v in [AVSpeechSynthesisVoice speechVoices]){
+ if(![v.language.lowercaseString hasPrefix:@"vi"]||v.gender!=target)continue;
+ if(!best||v.quality>best.quality)best=v;
+ }
+ return best?:[AVSpeechSynthesisVoice voiceWithLanguage:@"vi-VN"];
+}
+- (void)generate{
+ [self.view endEditing:YES];if(self.creating)return;
+ NSString *txt=[self.entry.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+ if(!txt.length||txt.length>1000){self.status.text=@"Nhập từ 1 đến 1.000 ký tự.";return;}
+ [self invalidateAudio];NSUInteger gen=++self.generation;
+ NSInteger profile=self.voices.selectedSegmentIndex;NSInteger mood=self.moods.selectedSegmentIndex;
+ BOOL female=profile<2;AVSpeechSynthesisVoice *voice=[self bestVoice:female];
+ if(!voice){self.status.text=@"Chưa có giọng tiếng Việt. Hãy tải giọng nói trong Cài đặt iOS > Trợ năng > Nội dung được đọc.";return;}
+ AVSpeechUtterance *u=[AVSpeechUtterance speechUtteranceWithString:[@"Đây là giọng nói tổng hợp. " stringByAppendingString:txt]];
+ u.voice=voice;u.pitchMultiplier=profile==0?1.09:profile==1?1.02:profile==2?.98:.86;
+ if(mood==1)u.pitchMultiplier*=.98;else if(mood==2)u.pitchMultiplier*=1.05;
+ float rate=AVSpeechUtteranceDefaultSpeechRate*self.speed.value*(mood==1?.94:mood==2?1.04:1);
+ u.rate=MIN(AVSpeechUtteranceMaximumSpeechRate,MAX(AVSpeechUtteranceMinimumSpeechRate,rate));u.volume=1;
+ NSURL *url=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"LEM-Giong-tong-hop-%@.caf",NSUUID.UUID.UUIDString]]];
+ self.creating=YES;self.status.text=[NSString stringWithFormat:@"Đang tạo bằng %@ (%@)…",voice.name,voice.language];[self updateControls];
+ self.synth=[AVSpeechSynthesizer new];self.synth.usesApplicationAudioSession=NO;
+ __block AVAudioFile *file=nil;__block BOOL errorOccurred=NO;__block BOOL finished=NO;__block AVAudioFramePosition frames=0;
+ __weak typeof(self) weakSelf=self;
+ NSString *voiceName=voice.name;BOOL fallback=(voice.gender!=(female?AVSpeechSynthesisVoiceGenderFemale:AVSpeechSynthesisVoiceGenderMale));
+ @try{
+ [self.synth writeUtterance:u toBufferCallback:^(AVAudioBuffer *buffer){
+ @synchronized(url){
+ if(finished)return;
+ if(![buffer isKindOfClass:AVAudioPCMBuffer.class]){errorOccurred=YES;return;}
+ AVAudioPCMBuffer *pcm=(AVAudioPCMBuffer *)buffer;
+ if(pcm.frameLength==0){
+ finished=YES;file=nil;BOOL success=!errorOccurred&&frames>0;
+ dispatch_async(dispatch_get_main_queue(),^{
+ LEMVoiceStudio *v=weakSelf;
+ if(!v||gen!=v.generation){[NSFileManager.defaultManager removeItemAtURL:url error:nil];return;}
+ v.creating=NO;v.synth=nil;
+ if(success){v.audioURL=url;v.status.text=[NSString stringWithFormat:@"Đã tạo • %@%@. Nghe thử hoặc chia sẻ file CAF.",voiceName,fallback?@" (giọng có sẵn thay thế)":@""];}
+ else {[NSFileManager.defaultManager removeItemAtURL:url error:nil];v.status.text=@"Không tạo được âm thanh. Thử tải giọng tiếng Việt trong Cài đặt.";}
+ [v updateControls];
+ });return;
+ }
+ if(errorOccurred)return;
+ NSError *err=nil;
+ if(!file)file=[[AVAudioFile alloc]initForWriting:url settings:pcm.format.settings commonFormat:pcm.format.commonFormat interleaved:pcm.format.interleaved error:&err];
+ if(!file||err||![file writeFromBuffer:pcm error:&err])errorOccurred=YES;else frames+=pcm.frameLength;
+ }
+ }];
+ }@catch(NSException *e){self.creating=NO;self.synth=nil;self.status.text=@"Không thể tạo giọng trên phiên bản iOS này.";[self updateControls];}
+ dispatch_after(dispatch_time(DISPATCH_TIME_NOW,90*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+ LEMVoiceStudio *v=weakSelf;if(v&&v.generation==gen&&v.creating){[v invalidateAudio];v.status.text=@"Quá thời gian tạo. Thử lại với đoạn ngắn hơn.";}
+ if(!v||v.generation!=gen){@synchronized(url){finished=YES;file=nil;}[NSFileManager.defaultManager removeItemAtURL:url error:nil];}
+ });
+}
+- (void)listen{
+ if(!self.audioURL)return;
+ if(self.player.isPlaying){[self.player stop];self.listenButton.configuration=[self.listenButton.configuration copy];self.status.text=@"Đã dừng nghe.";return;}
+ NSError *err=nil;self.player=[[AVAudioPlayer alloc]initWithContentsOfURL:self.audioURL error:&err];self.player.delegate=self;
+ if(err||![self.player play]){self.status.text=@"Không phát được file âm thanh.";return;}
+ self.status.text=@"Đang phát • giọng tổng hợp.";
+}
+- (void)audioPlayerDidFinishPlaying:(AVAudioPlayer *)player successfully:(BOOL)flag{if(player==self.player)self.status.text=flag?@"Đã nghe xong.":@"Phát âm thanh bị gián đoạn.";}
+- (void)shareAudio{
+ if(!self.audioURL)return;[self.player stop];
+ UIActivityViewController *a=[[UIActivityViewController alloc]initWithActivityItems:@[self.audioURL,@"Âm thanh giọng nói tổng hợp (không phải giọng người thật)."] applicationActivities:nil];
+ a.popoverPresentationController.sourceView=self.shareButton;a.popoverPresentationController.sourceRect=self.shareButton.bounds;[self presentViewController:a animated:YES completion:nil];
+}
+- (void)clearAudio{[self invalidateAudio];self.status.text=@"Đã xóa bản âm thanh.";}
+- (void)viewDidDisappear:(BOOL)animated{[super viewDidDisappear:animated];if(self.isMovingFromParentViewController||self.navigationController.isBeingDismissed)[self invalidateAudio];}
+@end
+
 @interface LEMModController : UITableViewController
 @end
 @implementation LEMModController
 - (void)viewDidLoad{[super viewDidLoad];self.title=@"LEM Mod";self.tableView.allowsSelection=YES;self.tableView.backgroundColor=UIColor.systemGroupedBackgroundColor;}
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView{return 4;}
-- (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s{return s==0?6:s==1?5:s==2?2:2;}
+- (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s{return s==0?6:s==1?5:s==2?3:2;}
 - (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s{return s==0?@"GIAO DIỆN":s==1?@"BẢO MẬT":s==2?@"CÔNG CỤ CHAT":@"CHẨN ĐOÁN";}
-- (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s{return s==0?@"Nền Beta 10. Chỉ áp kính trong cuộc chat, không chỉnh tìm kiếm. Mức trong suốt giảm nền gốc, không đổi màu chủ đề.":s==1?@"Giữ hai ngón trên màn hình chat để bật/tắt khóa riêng khi xác minh được ID. Ghost chỉ hạn chế một đường gửi trạng thái đã đọc.":s==2?@"Ghi chú cục bộ và ẩn gợi ý kết bạn.":@"Chỉ ghi tên lớp giao diện, không ghi nội dung tin nhắn.";}
+- (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s{return s==0?@"Nền Beta 10. Chỉ áp kính trong cuộc chat, không chỉnh tìm kiếm. Mức trong suốt giảm nền gốc, không đổi màu chủ đề.":s==1?@"Giữ hai ngón trên màn hình chat để bật/tắt khóa riêng khi xác minh được ID. Ghost chỉ hạn chế một đường gửi trạng thái đã đọc.":s==2?@"Giọng tổng hợp, ghi chú cục bộ và ẩn gợi ý kết bạn.":@"Chỉ ghi tên lớp giao diện, không ghi nội dung tin nhắn.";}
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)p{
  UITableViewCell *c=[[UITableViewCell alloc]initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
  if(p.section==3&&p.row==1){c.textLabel.text=@"Sao chép chẩn đoán kính";c.detailTextLabel.text=[NSString stringWithFormat:@"%lu lớp đã hiển thị",(unsigned long)activeGlass.count];c.imageView.image=[UIImage systemImageNamed:@"doc.on.doc"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
  if(p.section==0&&p.row==4){c.textLabel.text=@"Khôi phục mức Beta 10";c.imageView.image=[UIImage systemImageNamed:@"arrow.counterclockwise"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
  if(p.section==1&&p.row==3){c.textLabel.text=@"Ghost • hạn chế đã xem";c.detailTextLabel.text=ghostReady?@"Thử nghiệm · không bảo đảm ẩn mọi trạng thái":@"Chưa tương thích";c.imageView.image=[UIImage systemImageNamed:@"eye.slash"];UISwitch *sw=[UISwitch new];sw.on=[D() boolForKey:GH];sw.enabled=ghostReady;sw.tag=8;[sw addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];c.accessoryView=sw;c.selectionStyle=UITableViewCellSelectionStyleNone;return c;}
  if(p.section==1&&p.row==4){c.textLabel.text=@"Face ID từng chat";c.detailTextLabel.text=[NSString stringWithFormat:@"%lu khóa · giữ 2 ngón trong chat",(unsigned long)individualLocks().count];c.imageView.image=[UIImage systemImageNamed:@"faceid"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
+ if(p.section==2&&p.row==2){c.textLabel.text=@"Voice Studio";c.detailTextLabel.text=@"Tạo giọng tiếng Việt · nghe thử · chia sẻ";c.imageView.image=[UIImage systemImageNamed:@"waveform"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
  if(p.section==2&&p.row==1){c.textLabel.text=@"Ẩn gợi ý kết bạn";c.detailTextLabel.text=pymkHooks?@"Thử nghiệm · mở lại Messenger":@"Chưa nhận diện được hàm hỗ trợ";c.imageView.image=[UIImage systemImageNamed:@"person.crop.circle.badge.minus"];UISwitch *sw=[UISwitch new];sw.on=[D() boolForKey:PY];sw.enabled=pymkHooks>0;sw.tag=7;[sw addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];c.accessoryView=sw;c.selectionStyle=UITableViewCellSelectionStyleNone;return c;}
  if(p.section==2){c.textLabel.text=@"Ghi chú liên hệ";c.detailTextLabel.text=@"Sổ tay cục bộ theo biệt danh";c.imageView.image=[UIImage systemImageNamed:@"note.text"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
  c.selectionStyle=UITableViewCellSelectionStyleNone;
@@ -557,9 +700,9 @@ static void resetIndividual(UIViewController *vc){
  [t deselectRowAtIndexPath:p animated:YES];
  if(p.section==0&&p.row==4){[D() setInteger:88 forKey:IN];[D() setInteger:44 forKey:BI];[t reloadData];for(UIView *v in glassViews.allObjects)[v setNeedsLayout];return;}
  if(p.section==1&&p.row==4){resetIndividual(self);return;}
- if(p.section==2){if(p.row==0)showNotes(self);return;}
+ if(p.section==2){if(p.row==0)showNotes(self);else if(p.row==2)[self.navigationController pushViewController:[LEMVoiceStudio new] animated:YES];return;}
  if(p.section!=3||p.row!=1)return;
- NSString *report=[NSString stringWithFormat:@"LEM Beta 23 Face ID Selective\\nKhóa toàn bộ: %@\\nSố chat khóa: %lu\\nQuyết định cuối: %@\\nHook: %@\\nDisplayed: %@\\nSurfaces:\\n%@",[D() boolForKey:L]?@"Bật":@"Tắt",(unsigned long)individualLocks().count,lastLockDecision,[installedGlass componentsJoinedByString:@", "],[[activeGlass allObjects] componentsJoinedByString:@", "],[[surfaceLog array] componentsJoinedByString:@"\\n"]];
+ NSString *report=[NSString stringWithFormat:@"LEM Beta 24 Voice Studio\\nKhóa toàn bộ: %@\\nSố chat khóa: %lu\\nQuyết định cuối: %@\\nHook: %@\\nDisplayed: %@\\nSurfaces:\\n%@",[D() boolForKey:L]?@"Bật":@"Tắt",(unsigned long)individualLocks().count,lastLockDecision,[installedGlass componentsJoinedByString:@", "],[[activeGlass allObjects] componentsJoinedByString:@", "],[[surfaceLog array] componentsJoinedByString:@"\\n"]];
  UIPasteboard.generalPasteboard.string=report;
  UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Đã sao chép" message:@"Gửi nội dung chẩn đoán cho em sau khi mở màn hình chat." preferredStyle:UIAlertControllerStyleAlert];[a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];
 }
@@ -694,5 +837,5 @@ __attribute__((constructor)) static void install(void){dispatch_async(dispatch_g
  NSMutableSet *seen=[NSMutableSet new];NSUInteger hits=0;for(NSUInteger i=0;i<sizeof(targets)/sizeof(targets[0]);i++){Class c=objc_getClass(targets[i]);if(!c)continue;NSString *name=NSStringFromClass(c);if([seen containsObject:name])continue;[seen addObject:name];if(viewHook(targets[i])){hits++;[installedGlass addObject:name];}}
  installPymk();installGhost();[D() setBool:NO forKey:@"lem.extras.reply18.enabled"];[D() setBool:NO forKey:@"lem.extras.reply16.enabled"];
  BOOL locked=chatHook("MSGThreadViewController");if(!locked)locked=chatHook("HCHKitChatScreen.HCHKitChatViewController");
- NSLog(@"[LEM Mod Beta23Selective] glass=%lu chat=%d",(unsigned long)hits,locked);
+ NSLog(@"[LEM Mod Beta24VoiceStudio] glass=%lu chat=%d",(unsigned long)hits,locked);
  });}
