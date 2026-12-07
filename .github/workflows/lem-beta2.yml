@@ -1,4 +1,4 @@
-name: LEM Mod Beta 29 Native Send Test
+name: LEM Mod Beta 30 Render Fix
 on:
   push:
     branches: [lem-beta2-build]
@@ -19,6 +19,6 @@ jobs:
           otool -L out/LemExtras.dylib
       - uses: actions/upload-artifact@v4
         with:
-          name: LemExtras-Beta29-NativeSend
+          name: LemExtras-Beta30-RenderFix
           path: out/LemExtras.dylib
           if-no-files-found: error
