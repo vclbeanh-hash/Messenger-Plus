@@ -1,0 +1,63 @@
+name: LEM Voice AI - Vietnamese neural audition
+on:
+  push:
+    branches: [lem-beta2-build]
+    paths: ['.github/workflows/lem-neural-audition.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audition:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Download Vietnamese neural model
+        run: |
+          python -m pip install 'sherpa-onnx==1.12.30' 'numpy<2' soundfile
+          curl -fL --retry 2 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-vi_VN-vais1000-medium.tar.bz2 -o model.tar.bz2
+          tar xjf model.tar.bz2
+          curl -fL --retry 2 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/lexicon-vi.txt -o lexicon-vi.txt
+          curl -fL --retry 2 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vietnamese-tn.tar.bz2 -o tn.tar.bz2
+          tar xjf tn.tar.bz2
+      - name: Generate labeled synthetic Vietnamese speech
+        run: |
+          mkdir -p audition
+          python - <<'PY'
+          import pathlib, time, json
+          import numpy as np
+          import soundfile as sf
+          import sherpa_onnx as so
+          root=pathlib.Path('vits-piper-vi_VN-vais1000-medium')
+          cfg=so.OfflineTtsConfig(
+              model=so.OfflineTtsModelConfig(
+                  vits=so.OfflineTtsVitsModelConfig(
+                      model=str(root/'vi_VN-vais1000-medium.onnx'),
+                      tokens=str(root/'tokens.txt'),
+                      lexicon='lexicon-vi.txt'),
+                  num_threads=2, provider='cpu'),
+              rule_fsts='vietnamese-tn/vietnamese_tn.fst',
+              max_num_sentences=1)
+          assert cfg.validate()
+          tts=so.OfflineTts(cfg)
+          text='Đây là giọng nói tổng hợp. Chào anh, hôm nay anh có khỏe không? Em chúc anh một ngày thật vui nhé.'
+          stats=[]
+          for name,speed in [('nu-tu-nhien',1.0),('nu-nhe-nhang',0.93)]:
+              start=time.monotonic()
+              audio=tts.generate(text,sid=0,speed=speed)
+              samples=np.asarray(audio.samples,dtype=np.float32)
+              assert samples.size>audio.sample_rate and np.isfinite(samples).all()
+              assert np.sqrt(np.mean(samples**2))>0.001
+              sf.write(f'audition/{name}.wav',samples,audio.sample_rate,subtype='PCM_16')
+              stats.append(dict(name=name,sample_rate=audio.sample_rate,duration=len(samples)/audio.sample_rate,seconds_to_generate=time.monotonic()-start))
+          pathlib.Path('audition/report.json').write_text(json.dumps(stats,indent=2))
+          pathlib.Path('audition/README.txt').write_text('Synthetic voice, not an impersonation. Piper VAIS1000 medium, dataset CC BY 4.0. https://huggingface.co/rhasspy/piper-voices/blob/main/vi/vi_VN/vais1000/medium/MODEL_CARD\n'+text,encoding='utf-8')
+          print(stats)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LEM-Neural-Vietnamese-Audition
+          path: audition/
+          if-no-files-found: error
