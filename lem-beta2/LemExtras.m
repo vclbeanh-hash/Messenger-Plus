@@ -840,15 +840,17 @@ static void nvConfirmSend(id obj,SEL sel,IMP prior){
  }]];
  [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];[vc presentViewController:a animated:YES completion:nil];
 }
+static NSString *const LEM35RecordMode=@"lem.voice35.recordMode";
+static void lem35RecordingPreview(UIViewController *vc);
 static void nvInstallPreview(void){
  Class c=NSClassFromString(@"MSGVoiceClipRecordingControlsViewController");
  SEL play=NSSelectorFromString(@"_HandlePlay"),send=NSSelectorFromString(@"_HandleSend");
  Method pm=c?class_getInstanceMethod(c,play):NULL,sm=c?class_getInstanceMethod(c,send):NULL;
  if(!exactMethod(pm,0,'v',"")||!exactMethod(sm,0,'v',""))return;
  IMP originalSend=method_getImplementation(sm),originalPlay=method_getImplementation(pm);
- nvSendReady=installIMP(c,send,imp_implementationWithBlock(^(id obj){if([D() boolForKey:NV]){nvConfirmSend(obj,send,originalSend);return;}((void(*)(id,SEL))originalSend)(obj,send);}),sm);
+ nvSendReady=installIMP(c,send,imp_implementationWithBlock(^(id obj){if([D() boolForKey:LEM35RecordMode]){nvAlert(obj,@"Voice AI",@"Bấm Play để tạo và chia sẻ audio AI. Tắt chế độ AI để gửi voice gốc.");return;}if([D() boolForKey:NV]){nvConfirmSend(obj,send,originalSend);return;}((void(*)(id,SEL))originalSend)(obj,send);}),sm);
  if(!nvSendReady)return;
- nvPlayReady=installIMP(c,play,imp_implementationWithBlock(^(id obj){if([D() boolForKey:NV]){nvPreview(obj);return;}((void(*)(id,SEL))originalPlay)(obj,play);}),pm);
+ nvPlayReady=installIMP(c,play,imp_implementationWithBlock(^(id obj){if([D() boolForKey:LEM35RecordMode]){lem35RecordingPreview(obj);return;}if([D() boolForKey:NV]){nvPreview(obj);return;}((void(*)(id,SEL))originalPlay)(obj,play);}),pm);
  SEL leave=@selector(viewWillDisappear:);Method lm=class_getInstanceMethod(c,leave);
  if(exactMethod(lm,1,'v',"B")){IMP old=method_getImplementation(lm);installIMP(c,leave,imp_implementationWithBlock(^(id obj,BOOL anim){if([obj isMovingFromParentViewController]||[obj isBeingDismissed]||[[obj navigationController] isBeingDismissed])nvStop(obj);((void(*)(id,SEL,BOOL))old)(obj,leave,anim);}),lm);}
  for(NSString *name in @[@"_HandleCancel",@"_HandleReset",@"_HandleAddRecording"]){
@@ -933,6 +935,7 @@ static void installNativeVoice(void){
 
 
 #import <dlfcn.h>
+#import <Speech/Speech.h>
 typedef struct { float *mono; size_t frames; int sample_rate; } LEM35Audio;
 static AVAudioPlayer *lem35Player;
 static BOOL lem35Busy;
@@ -941,6 +944,28 @@ static void lem35Notice(UIViewController *vc, NSString *msg){
  [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
  [vc presentViewController:a animated:YES completion:nil];
 }
+@interface LEM35PreviewDelegate : NSObject <AVAudioPlayerDelegate>
+@property(nonatomic,weak) UIViewController *owner;
+@property(nonatomic,strong) NSURL *url;
+@end
+@implementation LEM35PreviewDelegate
+- (void)dealloc{if(self.url)[NSFileManager.defaultManager removeItemAtURL:self.url error:nil];}
+- (void)audioPlayerDidFinishPlaying:(AVAudioPlayer *)p successfully:(BOOL)ok{
+ UIViewController *vc=self.owner;
+ if(!ok||!vc.viewIfLoaded.window||vc.presentedViewController)return;
+ NSURL *url=self.url;
+ UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Đã nghe hết audio AI" message:@"Chia sẻ file tổng hợp đã nghe. Chọn người nhận trong giao diện iOS." preferredStyle:UIAlertControllerStyleAlert];
+ [a addAction:[UIAlertAction actionWithTitle:@"Chia sẻ audio AI" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
+ UIActivityViewController *sheet=[[UIActivityViewController alloc] initWithActivityItems:@[url,@"Đây là giọng nói tổng hợp AI."] applicationActivities:nil];
+ sheet.popoverPresentationController.sourceView=vc.view;
+ sheet.popoverPresentationController.sourceRect=CGRectMake(CGRectGetMidX(vc.view.bounds),CGRectGetMidY(vc.view.bounds),1,1);
+ [vc presentViewController:sheet animated:YES completion:nil];
+ }]];
+ [a addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
+ [vc presentViewController:a animated:YES completion:nil];
+}
+@end
+static LEM35PreviewDelegate *lem35Delegate;
 static void lem35Render(UIViewController *vc, NSInteger region, NSString *text){
  if(lem35Busy)return;
  if(!text.length||[text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>1200){lem35Notice(vc,@"Nhập nội dung từ 1 đến 1200 byte.");return;}
@@ -974,15 +999,68 @@ static void lem35Render(UIViewController *vc, NSInteger region, NSString *text){
    lem35Busy=NO;
    if(!wav){lem35Notice(vc,[NSString stringWithFormat:@"Mã %d\nBridge: %@ • G2P: %@ • Model: %@\n%@",rc,hasBridge?@"Có":@"Thiếu",hasG2P?@"Có":@"Thiếu",hasModel?@"Có":@"Thiếu",reason]);return;}
    NSError *err=nil;lem35Player=[[AVAudioPlayer alloc] initWithData:wav error:&err];
-   if(!lem35Player||![lem35Player play])lem35Notice(vc,@"Không phát được bản nghe thử.");
+   if(!lem35Player){lem35Notice(vc,@"Không phát được bản nghe thử.");return;}
+   NSURL *url=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"LEM-AI-%@.wav",NSUUID.UUID.UUIDString]]];
+   if(![wav writeToURL:url atomically:YES]){lem35Notice(vc,@"Không lưu được audio AI.");return;}
+   LEM35PreviewDelegate *d=[LEM35PreviewDelegate new];d.owner=vc;d.url=url;lem35Delegate=d;lem35Player.delegate=d;
+   if(![lem35Player play])lem35Notice(vc,@"Không phát được bản nghe thử.");
   });
  });
+}
+static BOOL lem35ASRBusy;
+static SFSpeechRecognitionTask *lem35Task;
+static SFSpeechRecognizer *lem35Recognizer;
+static BOOL lem35Current(UIViewController *vc,NSURL *source,NSDictionary *fp){
+ return vc.viewIfLoaded.window&&nvStopped(vc)&&[nvOwnRecordingURL(vc) isEqual:source]&&[nvFingerprint(source) isEqual:fp];
+}
+static void lem35Review(UIViewController *vc,NSURL *source,NSDictionary *fp,NSString *transcript,NSString *note){
+ if(!lem35Current(vc,source,fp)||vc.presentedViewController)return;
+ UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Duyệt lời ghi âm • VieNeu" message:note preferredStyle:UIAlertControllerStyleAlert];
+ [a addTextFieldWithConfigurationHandler:^(UITextField *f){f.text=transcript?:@"";f.placeholder=@"Kiểm tra hoặc nhập lời tiếng Việt";}];
+ NSArray *names=@[@"Bắc • Trúc Ly",@"Trung • Ngọc Trân",@"Nam • Mỹ Duyên"];
+ for(NSInteger i=0;i<3;i++)[a addAction:[UIAlertAction actionWithTitle:names[i] style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
+ if(lem35Current(vc,source,fp))lem35Render(vc,i,[a.textFields.firstObject.text copy]);
+ }]];
+ [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+ [vc presentViewController:a animated:YES completion:nil];
+}
+static void lem35RecordingPreview(UIViewController *vc){
+ if(!NSThread.isMainThread||!vc.viewIfLoaded.window||vc.presentedViewController||lem35Busy||lem35ASRBusy)return;
+ NSURL *source=nvOwnRecordingURL(vc);NSDictionary *fp=nvFingerprint(source);
+ if(!source||!fp||!nvStopped(vc)){nvAlert(vc,@"Voice AI",@"Dừng ghi âm trước khi chọn giọng.");return;}
+ if(![NSBundle.mainBundle objectForInfoDictionaryKey:@"NSSpeechRecognitionUsageDescription"]){
+ lem35Review(vc,source,fp,nil,@"IPA chưa khai báo quyền nhận dạng. Nhập lời thủ công.");return;
+ }
+ void *speech=dlopen("/System/Library/Frameworks/Speech.framework/Speech",RTLD_LAZY|RTLD_LOCAL);
+ Class recognizerClass=speech?NSClassFromString(@"SFSpeechRecognizer"):Nil;
+ Class requestClass=speech?NSClassFromString(@"SFSpeechURLRecognitionRequest"):Nil;
+ if(!recognizerClass||!requestClass){lem35Review(vc,source,fp,nil,@"Speech framework không khả dụng. Nhập lời thủ công.");return;}
+ lem35ASRBusy=YES;
+ [(id)recognizerClass requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus status){
+ dispatch_async(dispatch_get_main_queue(),^{
+ if(!lem35Current(vc,source,fp)){lem35ASRBusy=NO;return;}
+ if(status!=SFSpeechRecognizerAuthorizationStatusAuthorized){lem35ASRBusy=NO;lem35Review(vc,source,fp,nil,@"Chưa cấp quyền nhận dạng. Nhập lời thủ công.");return;}
+ lem35Recognizer=[[recognizerClass alloc] initWithLocale:[[NSLocale alloc] initWithLocaleIdentifier:@"vi-VN"]];
+ if(!lem35Recognizer.available||!lem35Recognizer.supportsOnDeviceRecognition){lem35ASRBusy=NO;lem35Recognizer=nil;lem35Review(vc,source,fp,nil,@"Nhận dạng tiếng Việt offline không khả dụng. Nhập lời thủ công.");return;}
+ SFSpeechURLRecognitionRequest *req=[[requestClass alloc] initWithURL:source];req.requiresOnDeviceRecognition=YES;req.shouldReportPartialResults=NO;
+ __block BOOL done=NO;
+ void (^finish)(NSString *,NSString *)=^(NSString *t,NSString *note){
+ if(done)return;done=YES;[lem35Task cancel];lem35Task=nil;lem35Recognizer=nil;lem35ASRBusy=NO;lem35Review(vc,source,fp,t,note);
+ };
+ lem35Task=[lem35Recognizer recognitionTaskWithRequest:req resultHandler:^(SFSpeechRecognitionResult *result,NSError *error){
+ NSString *t=[result.bestTranscription.formattedString copy];BOOL final=result.isFinal;
+ dispatch_async(dispatch_get_main_queue(),^{if(error||final)finish(t,t.length?@"Kiểm tra văn bản nhận dạng rồi chọn giọng.":@"Không nhận dạng được offline. Nhập lời thủ công.");});
+ }];
+ dispatch_after(dispatch_time(DISPATCH_TIME_NOW,35*NSEC_PER_SEC),dispatch_get_main_queue(),^{finish(nil,@"Nhận dạng quá thời gian. Nhập lời thủ công.");});
+ });
+ }];
 }
 static void lem35Menu(UIViewController *vc){
  UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Giọng nữ AI VieNeu" message:@"Nhập nội dung để nghe thử giọng tổng hợp offline. Không tự gửi." preferredStyle:UIAlertControllerStyleAlert];
  [a addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=@"Nội dung tiếng Việt";}];
  NSArray *names=@[@"Bắc • Trúc Ly",@"Trung • Ngọc Trân",@"Nam • Mỹ Duyên"];
  for(NSInteger i=0;i<3;i++){[a addAction:[UIAlertAction actionWithTitle:names[i] style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){NSString *t=[a.textFields.firstObject.text copy];lem35Render(vc,i,t);}]];}
+ [a addAction:[UIAlertAction actionWithTitle:([D() boolForKey:LEM35RecordMode]?@"Tắt AI trong ghi âm":@"Bật AI trong ghi âm") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[D() setBool:![D() boolForKey:LEM35RecordMode] forKey:LEM35RecordMode];}]];
  [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
  [vc presentViewController:a animated:YES completion:nil];
 }
