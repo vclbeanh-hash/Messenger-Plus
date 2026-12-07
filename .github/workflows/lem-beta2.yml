@@ -1,4 +1,4 @@
-name: LEM Beta 2 companion
+name: LEM Mod Beta 4
 on:
   push:
     branches: [lem-beta2-build]
@@ -19,6 +19,6 @@ jobs:
           otool -L out/LemExtras.dylib
       - uses: actions/upload-artifact@v4
         with:
-          name: LemExtras-Beta3
+          name: LemExtras-Beta4
           path: out/LemExtras.dylib
           if-no-files-found: error
