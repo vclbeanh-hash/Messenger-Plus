@@ -1,4 +1,4 @@
-name: LEM Mod Beta 22 Face ID Clean
+name: LEM Mod Beta 23 Face ID Selective
 on:
   push:
     branches: [lem-beta2-build]
@@ -19,6 +19,6 @@ jobs:
           otool -L out/LemExtras.dylib
       - uses: actions/upload-artifact@v4
         with:
-          name: LemExtras-Beta22-FaceIDClean
+          name: LemExtras-Beta23-Selective
           path: out/LemExtras.dylib
           if-no-files-found: error
