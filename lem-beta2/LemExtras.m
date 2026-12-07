@@ -931,12 +931,62 @@ static void installNativeVoice(void){
  nvInstallPreview();
 }
 
+
+#import <dlfcn.h>
+typedef struct { float *mono; size_t frames; int sample_rate; } LEM35Audio;
+static AVAudioPlayer *lem35Player;
+static BOOL lem35Busy;
+static void lem35Notice(UIViewController *vc, NSString *msg){
+ UIAlertController *a=[UIAlertController alertControllerWithTitle:@"VieNeu AI • Beta 35" message:msg preferredStyle:UIAlertControllerStyleAlert];
+ [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+ [vc presentViewController:a animated:YES completion:nil];
+}
+static void lem35Render(UIViewController *vc, NSInteger region, NSString *text){
+ if(lem35Busy)return;
+ if(!text.length||[text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>1200){lem35Notice(vc,@"Nhập nội dung từ 1 đến 1200 byte.");return;}
+ lem35Busy=YES;
+ dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+  NSString *root=[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Frameworks/LEMNeural35"];
+  NSString *bridge=[root stringByAppendingPathComponent:@"liblem_neural35.dylib"];
+  NSString *g2p=[root stringByAppendingPathComponent:@"libsea_g2p_rs.dylib"];
+  void *h=dlopen(bridge.fileSystemRepresentation,RTLD_NOW|RTLD_LOCAL);
+  int (*synth)(const char *,const char *,int,const char *,LEM35Audio *)=h?dlsym(h,"lem_neural_synthesize"):NULL;
+  void (*releaseAudio)(LEM35Audio *)=h?dlsym(h,"lem_neural_free"):NULL;
+  LEM35Audio audio={0}; int rc=99; NSData *wav=nil;
+  if(synth&&releaseAudio){
+   rc=synth(root.fileSystemRepresentation,g2p.fileSystemRepresentation,(int)region,text.UTF8String,&audio);
+   if(!rc&&audio.mono&&audio.frames<=48000*60&&audio.sample_rate==48000){
+    uint32_t n=(uint32_t)audio.frames*2, riff=n+36, rate=48000, bytes=96000, fmt=16;
+    uint16_t pcm=1,ch=1,align=2,bits=16;
+    NSMutableData *d=[NSMutableData data];
+    [d appendBytes:"RIFF" length:4];[d appendBytes:&riff length:4];[d appendBytes:"WAVEfmt " length:8];[d appendBytes:&fmt length:4];[d appendBytes:&pcm length:2];[d appendBytes:&ch length:2];[d appendBytes:&rate length:4];[d appendBytes:&bytes length:4];[d appendBytes:&align length:2];[d appendBytes:&bits length:2];[d appendBytes:"data" length:4];[d appendBytes:&n length:4];
+    for(size_t i=0;i<audio.frames;i++){float v=audio.mono[i];if(v>1)v=1;if(v< -1)v=-1;int16_t sample=(int16_t)(v*32767);[d appendBytes:&sample length:2];}wav=[d copy];
+   }
+   releaseAudio(&audio);
+  }
+  dispatch_async(dispatch_get_main_queue(), ^{
+   lem35Busy=NO;
+   if(!wav){lem35Notice(vc,[NSString stringWithFormat:@"Chưa tạo được giọng (mã %d). Kiểm tra tài nguyên AI.",rc]);return;}
+   NSError *err=nil;lem35Player=[[AVAudioPlayer alloc] initWithData:wav error:&err];
+   if(!lem35Player||![lem35Player play])lem35Notice(vc,@"Không phát được bản nghe thử.");
+  });
+ });
+}
+static void lem35Menu(UIViewController *vc){
+ UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Giọng nữ AI VieNeu" message:@"Nhập nội dung để nghe thử giọng tổng hợp offline. Không tự gửi." preferredStyle:UIAlertControllerStyleAlert];
+ [a addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=@"Nội dung tiếng Việt";}];
+ NSArray *names=@[@"Bắc • Trúc Ly",@"Trung • Ngọc Trân",@"Nam • Mỹ Duyên"];
+ for(NSInteger i=0;i<3;i++){[a addAction:[UIAlertAction actionWithTitle:names[i] style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){NSString *t=[a.textFields.firstObject.text copy];lem35Render(vc,i,t);}]];}
+ [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+ [vc presentViewController:a animated:YES completion:nil];
+}
+
 @interface LEMModController : UITableViewController
 @end
 @implementation LEMModController
 - (void)viewDidLoad{[super viewDidLoad];self.title=@"LEM Mod";self.tableView.allowsSelection=YES;self.tableView.backgroundColor=UIColor.systemGroupedBackgroundColor;}
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView{return 4;}
-- (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s{return s==0?6:s==1?5:s==2?5:2;}
+- (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s{return s==0?6:s==1?5:s==2?6:2;}
 - (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s{return s==0?@"GIAO DIỆN":s==1?@"BẢO MẬT":s==2?@"CÔNG CỤ CHAT":@"CHẨN ĐOÁN";}
 - (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s{return s==0?@"Nền Beta 10. Chỉ áp kính trong cuộc chat, không chỉnh tìm kiếm. Mức trong suốt giảm nền gốc, không đổi màu chủ đề.":s==1?@"Giữ hai ngón trên màn hình chat để bật/tắt khóa riêng khi xác minh được ID. Ghost chỉ hạn chế một đường gửi trạng thái đã đọc.":s==2?@"Thử xuất và gửi Opus qua đường voice gốc. Chưa xác minh đầu nhận.":@"Chỉ ghi tên lớp giao diện, không ghi nội dung tin nhắn.";}
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)p{
@@ -945,6 +995,7 @@ static void installNativeVoice(void){
  if(p.section==0&&p.row==4){c.textLabel.text=@"Khôi phục mức Beta 10";c.imageView.image=[UIImage systemImageNamed:@"arrow.counterclockwise"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
  if(p.section==1&&p.row==3){c.textLabel.text=@"Ghost • hạn chế đã xem";c.detailTextLabel.text=ghostReady?@"Thử nghiệm · không bảo đảm ẩn mọi trạng thái":@"Chưa tương thích";c.imageView.image=[UIImage systemImageNamed:@"eye.slash"];UISwitch *sw=[UISwitch new];sw.on=[D() boolForKey:GH];sw.enabled=ghostReady;sw.tag=8;[sw addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];c.accessoryView=sw;c.selectionStyle=UITableViewCellSelectionStyleNone;return c;}
  if(p.section==1&&p.row==4){c.textLabel.text=@"Face ID từng chat";c.detailTextLabel.text=[NSString stringWithFormat:@"%lu khóa · giữ 2 ngón trong chat",(unsigned long)individualLocks().count];c.imageView.image=[UIImage systemImageNamed:@"faceid"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
+ if(p.section==2&&p.row==5){c.textLabel.text=@"Giọng AI VieNeu Beta 35";c.detailTextLabel.text=@"Bắc · Trung · Nam · Nghe thử";c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
  if(p.section==2&&p.row==2){c.textLabel.text=@"Gửi thử voice đã chỉnh";c.detailTextLabel.text=nvStyleNames()[nvStyle()];c.imageView.image=[UIImage systemImageNamed:@"waveform"];UISwitch *sw=[UISwitch new];sw.on=[D() boolForKey:NV];sw.enabled=nvPlayReady&&nvSendReady;sw.tag=26;[sw addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];c.accessoryView=sw;c.selectionStyle=UITableViewCellSelectionStyleNone;return c;}
  if(p.section==2&&p.row==4){c.textLabel.text=@"Kiểu giọng";c.detailTextLabel.text=nvStyleNames()[nvStyle()];c.imageView.image=[UIImage systemImageNamed:@"slider.horizontal.3"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
  if(p.section==2&&p.row==3){c.textLabel.text=@"Sao chép log voice";c.detailTextLabel.text=nvAssetState;c.imageView.image=[UIImage systemImageNamed:@"info.circle"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
@@ -975,7 +1026,7 @@ static void installNativeVoice(void){
  [t deselectRowAtIndexPath:p animated:YES];
  if(p.section==0&&p.row==4){[D() setInteger:88 forKey:IN];[D() setInteger:44 forKey:BI];[t reloadData];for(UIView *v in glassViews.allObjects)[v setNeedsLayout];return;}
  if(p.section==1&&p.row==4){resetIndividual(self);return;}
- if(p.section==2){if(p.row==0)showNotes(self);else if(p.row==3)nativeVoiceInfo(self);else if(p.row==4){UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Kiểu giọng tổng hợp" message:@"WORLD chỉnh cao độ và âm sắc offline, không phải AI nhân bản giọng. Giới hạn 15 giây cho preset WORLD." preferredStyle:UIAlertControllerStyleAlert];for(NSInteger i=0;i<4;i++){[a addAction:[UIAlertAction actionWithTitle:nvStyleNames()[i] style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[D() setInteger:i forKey:NVStyle];[t reloadData];}]];}[a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];}return;}
+ if(p.section==2){if(p.row==5){lem35Menu(self);return;}if(p.row==0)showNotes(self);else if(p.row==3)nativeVoiceInfo(self);else if(p.row==4){UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Kiểu giọng tổng hợp" message:@"WORLD chỉnh cao độ và âm sắc offline, không phải AI nhân bản giọng. Giới hạn 15 giây cho preset WORLD." preferredStyle:UIAlertControllerStyleAlert];for(NSInteger i=0;i<4;i++){[a addAction:[UIAlertAction actionWithTitle:nvStyleNames()[i] style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[D() setInteger:i forKey:NVStyle];[t reloadData];}]];}[a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];}return;}
  if(p.section!=3||p.row!=1)return;
  NSString *report=[NSString stringWithFormat:@"LEM Beta 34 WORLD Voice\\nKhóa toàn bộ: %@\\nSố chat khóa: %lu\\nQuyết định cuối: %@\\nHook: %@\\nDisplayed: %@\\nSurfaces:\\n%@",[D() boolForKey:L]?@"Bật":@"Tắt",(unsigned long)individualLocks().count,lastLockDecision,[installedGlass componentsJoinedByString:@", "],[[activeGlass allObjects] componentsJoinedByString:@", "],[[surfaceLog array] componentsJoinedByString:@"\\n"]];
  UIPasteboard.generalPasteboard.string=report;
