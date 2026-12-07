@@ -1,4 +1,4 @@
-name: LEM Mod Beta 19 Inbox Fix
+name: LEM Mod Beta 20 Auto Reply Probe
 on:
   push:
     branches: [lem-beta2-build]
@@ -19,6 +19,6 @@ jobs:
           otool -L out/LemExtras.dylib
       - uses: actions/upload-artifact@v4
         with:
-          name: LemExtras-Beta19-InboxFix
+          name: LemExtras-Beta20-Probe
           path: out/LemExtras.dylib
           if-no-files-found: error
