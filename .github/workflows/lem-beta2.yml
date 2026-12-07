@@ -1,7 +1,7 @@
-name: LEM Mod Beta 34 WORLD Voice
+name: LEM Beta 35 Messenger UI compile
 on:
   push:
-    branches: [lem-beta2-build]
+    branches: [lem-beta35-neural-ios]
   workflow_dispatch:
 permissions:
   contents: read
@@ -42,6 +42,6 @@ jobs:
           otool -L out/LemExtras.dylib
       - uses: actions/upload-artifact@v4
         with:
-          name: LemExtras-Beta34-WORLDVoice
+          name: LemExtras-Beta35-Preview
           path: out/
           if-no-files-found: error
