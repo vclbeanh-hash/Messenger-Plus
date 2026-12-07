@@ -519,7 +519,7 @@ static void resetIndividual(UIViewController *vc){
 
 
 
-static NSString *const NV=@"lem.voice29.nativeSendTest";
+static NSString *const NV=@"lem.voice30.nativeSendTest";
 static BOOL nvReady;
 static NSMutableArray<NSString *> *nvInstalled;
 static NSMutableDictionary<NSString *,NSNumber *> *nvCounts;
@@ -528,6 +528,8 @@ static NSString *nvAssetState=@"Chưa có asset";
 
 static char nvEngineKey;
 static NSString *nvEffectState=@"Chưa thử";
+static NSString *nvRenderState=@"Chưa xuất",*nvSendState=@"Chưa gửi";
+static NSUInteger nvRenderAttempts,nvRenderErrors;
 static BOOL nvPlayReady,nvSendReady;
 static NSUInteger nvRendered,nvListened,nvHandedOff,nvBlocked;
 static void nvAlert(UIViewController *vc,NSString *title,NSString *msg){
@@ -541,6 +543,7 @@ static void nvAlert(UIViewController *vc,NSString *title,NSString *msg){
 @property(nonatomic,strong) NSDictionary *fingerprint;
 @property(nonatomic,strong) AVAudioPlayer *player;
 @property(nonatomic,assign) BOOL rendering,heard,submitted,cancelled;
+@property(nonatomic,weak) UIAlertController *progress;
 @end
 @implementation LEMVoice29State
 - (void)audioPlayerDidFinishPlaying:(AVAudioPlayer *)p successfully:(BOOL)ok{
@@ -595,42 +598,66 @@ static void nvStop(id vc){
  objc_setAssociatedObject(vc,&nvEngineKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 // Render an independent AAC copy. Preserve source duration/sample rate/channels, leave the original intact.
-static BOOL nvRender(NSURL *source,NSURL *dest,NSString **failure){
+static NSString *nvError(NSString *stage,NSError *err){
+ return err?[NSString stringWithFormat:@"%@ (%@ %ld)",stage,err.domain,(long)err.code]:stage;
+}
+static BOOL nvRender(NSURL *source,NSURL *dest,NSString **failure,void(^stage)(NSString *)){
  @autoreleasepool{
  @try{
+ stage(@"Đọc bản ghi");
  NSError *err=nil;
- AVAudioFile *file=[[AVAudioFile alloc]initForReading:source error:&err];AVAudioFormat *fmt=file.processingFormat;
+ AVAudioFile *file=[[AVAudioFile alloc]initForReading:source commonFormat:AVAudioPCMFormatFloat32 interleaved:NO error:&err];
+ if(!file){*failure=nvError(@"Không mở được file nguồn",err);return NO;}
+ AVAudioFormat *fmt=file.processingFormat;
  const AudioStreamBasicDescription *asbd=file.fileFormat.streamDescription;
- if(!file||err||!asbd||asbd->mFormatID!=kAudioFormatMPEG4AAC||!fmt||fmt.sampleRate<8000||fmt.sampleRate>48000||fmt.channelCount<1||fmt.channelCount>2||file.length<=0||file.length/fmt.sampleRate>60){
- if(failure)*failure=@"Chỉ hỗ trợ voice AAC từ 1 đến 60 giây; chưa nhận dạng định dạng hiện tại";return NO;}
+ if(!asbd||!fmt||fmt.sampleRate<8000||fmt.sampleRate>48000||fmt.channelCount<1||fmt.channelCount>2||file.length<=0||file.length/fmt.sampleRate>60){
+ *failure=@"Nguồn không hợp lệ hoặc quá 60 giây";return NO;}
+ if(asbd->mFormatID!=kAudioFormatMPEG4AAC){*failure=[NSString stringWithFormat:@"Codec nguồn không phải AAC (%08x); chưa cho gửi",(unsigned)asbd->mFormatID];return NO;}
  AVAudioFramePosition target=file.length;
+ if(target>UINT32_MAX){*failure=@"Bản ghi quá dài";return NO;}
+ AVAudioPCMBuffer *input=[[AVAudioPCMBuffer alloc]initWithPCMFormat:fmt frameCapacity:(AVAudioFrameCount)target];
+ err=nil;
+ if(!input||![file readIntoBuffer:input error:&err]||input.frameLength==0){*failure=nvError(@"Giải mã PCM thất bại",err);return NO;}
+ target=input.frameLength;file=nil;
+ stage(@"Đã giải mã PCM");
  AVAudioEngine *engine=[AVAudioEngine new];AVAudioPlayerNode *node=[AVAudioPlayerNode new];AVAudioUnitTimePitch *pitch=[AVAudioUnitTimePitch new];pitch.pitch=400;pitch.rate=1;
  [engine attachNode:node];[engine attachNode:pitch];
  [engine connect:node to:pitch format:fmt];[engine connect:pitch to:engine.mainMixerNode format:fmt];
+ err=nil;
  if(![engine enableManualRenderingMode:AVAudioEngineManualRenderingModeOffline format:fmt maximumFrameCount:4096 error:&err]){
- if(failure)*failure=@"Không mở được chế độ render offline";return NO;}
+ *failure=nvError(@"Không mở được chế độ offline",err);return NO;}
+ stage(@"Khởi động render");
+ err=nil;
+ if(![engine startAndReturnError:&err]){*failure=nvError(@"Không khởi động được engine",err);return NO;}
+ // Use a decoded buffer, not an asynchronous compressed-file schedule.
+ [node scheduleBuffer:input completionHandler:nil];[node play];
  NSDictionary *settings=@{AVFormatIDKey:@(kAudioFormatMPEG4AAC),AVSampleRateKey:@(fmt.sampleRate),AVNumberOfChannelsKey:@(fmt.channelCount),AVEncoderBitRateKey:@(fmt.channelCount==1?64000:96000)};
- AVAudioFile *writer=[[AVAudioFile alloc]initForWriting:dest settings:settings commonFormat:fmt.commonFormat interleaved:fmt.interleaved error:&err];
- if(!writer||err||![engine startAndReturnError:&err]){if(failure)*failure=@"Không mở được bộ mã hóa AAC";return NO;}
- [node scheduleFile:file atTime:nil completionHandler:nil];[node play];
+ stage(@"Mở bộ mã hóa AAC");err=nil;
+ AVAudioFile *writer=[[AVAudioFile alloc]initForWriting:dest settings:settings commonFormat:AVAudioPCMFormatFloat32 interleaved:NO error:&err];
+ if(!writer){[node stop];[engine stop];*failure=nvError(@"Không mở được AAC",err);return NO;}
  AVAudioPCMBuffer *buf=[[AVAudioPCMBuffer alloc]initWithPCMFormat:engine.manualRenderingFormat frameCapacity:engine.manualRenderingMaximumFrameCount];
  AVAudioFramePosition written=0;NSUInteger stalled=0;BOOL ok=buf!=nil;
+ NSTimeInterval deadline=NSProcessInfo.processInfo.systemUptime+12;
+ stage(@"Render cao độ");
  while(ok&&written<target){
+ if(NSProcessInfo.processInfo.systemUptime>deadline){*failure=@"Render quá thời gian";ok=NO;break;}
  AVAudioFrameCount count=(AVAudioFrameCount)MIN((AVAudioFramePosition)buf.frameCapacity,target-written);
- AVAudioEngineManualRenderingStatus status=[engine renderOffline:count toBuffer:buf error:&err];
+ err=nil;AVAudioEngineManualRenderingStatus status=[engine renderOffline:count toBuffer:buf error:&err];
  if(status==AVAudioEngineManualRenderingStatusSuccess&&buf.frameLength>0){
- if(![writer writeFromBuffer:buf error:&err]){ok=NO;break;}written+=buf.frameLength;stalled=0;
- }else if(status==AVAudioEngineManualRenderingStatusCannotDoInCurrentContext||status==AVAudioEngineManualRenderingStatusInsufficientDataFromInputNode){if(++stalled>80)ok=NO;}
- else ok=NO;
+ if(![writer writeFromBuffer:buf error:&err]){*failure=nvError(@"Ghi AAC thất bại",err);ok=NO;break;}written+=buf.frameLength;stalled=0;
+ }else if(status==AVAudioEngineManualRenderingStatusCannotDoInCurrentContext||status==AVAudioEngineManualRenderingStatusInsufficientDataFromInputNode){if(++stalled>80){*failure=[NSString stringWithFormat:@"Render không có mẫu (%ld)",(long)status];ok=NO;}}
+ else {*failure=nvError([NSString stringWithFormat:@"Render lỗi (%ld)",(long)status],err);ok=NO;}
  }
  [node stop];[engine stop];writer=nil;
- if(!ok||written!=target){if(failure)*failure=@"Render không hoàn thành";return NO;}
+ if(!ok||written!=target){if(!*failure)*failure=@"Render không hoàn thành";return NO;}
+ stage(@"Xác minh AAC");err=nil;
  AVAudioFile *verify=[[AVAudioFile alloc]initForReading:dest error:&err];
  double seconds=verify&&verify.processingFormat.sampleRate>0?verify.length/verify.processingFormat.sampleRate:0;
- if(!verify||err||fabs(seconds-target/fmt.sampleRate)>.12||verify.fileFormat.streamDescription->mFormatID!=kAudioFormatMPEG4AAC){
- if(failure)*failure=@"Không xác minh được định dạng hoặc thời lượng file đầu ra";return NO;}
+ const AudioStreamBasicDescription *outFmt=verify.fileFormat.streamDescription;
+ if(!verify||err||!outFmt||fabs(seconds-target/fmt.sampleRate)>.12||outFmt->mFormatID!=kAudioFormatMPEG4AAC){
+ *failure=nvError(@"Không xác minh được định dạng hoặc thời lượng đầu ra",err);return NO;}
  return YES;
- }@catch(NSException *e){if(failure)*failure=@"Bộ xử lý offline chưa tương thích";return NO;}
+ }@catch(NSException *e){*failure=[NSString stringWithFormat:@"Ngoại lệ bộ xử lý (%@)",e.name];return NO;}
  }
 }
 static void nvPlayRendered(UIViewController *vc,LEMVoice29State *st){
@@ -645,31 +672,53 @@ static void nvPlayRendered(UIViewController *vc,LEMVoice29State *st){
  [a addAction:[UIAlertAction actionWithTitle:@"Dừng nghe" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[w.player stop];w.heard=NO;}]];
  [vc presentViewController:a animated:YES completion:nil];
 }
+static void nvFinishRender(UIViewController *vc,LEMVoice29State *st,BOOL ok,NSString *failure){
+ if(!vc||objc_getAssociatedObject(vc,&nvEngineKey)!=st||!st.rendering)return;
+ st.rendering=NO;
+ if(!ok||!nvSame(vc,st)||![D() boolForKey:NV]){
+ nvRenderErrors++;nvRenderState=failure?:@"Bản ghi thay đổi hoặc đã hủy";nvEffectState=nvRenderState;
+ UIAlertController *progress=st.progress;
+ void (^report)(void)=^{nvStop(vc);nvAlert(vc,@"Không xử lý được",nvRenderState);};
+ if(progress&&vc.presentedViewController==progress)[progress dismissViewControllerAnimated:YES completion:report];else report();
+ return;
+ }
+ nvRendered++;nvRenderState=@"Đã xuất và kiểm tra AAC";nvEffectState=nvRenderState;
+ UIAlertController *progress=st.progress;
+ void (^play)(void)=^{if(objc_getAssociatedObject(vc,&nvEngineKey)==st&&nvSame(vc,st)&&!vc.presentedViewController)nvPlayRendered(vc,st);};
+ if(progress&&vc.presentedViewController==progress)[progress dismissViewControllerAnimated:YES completion:play];else play();
+}
 static void nvPreview(id obj){
  if(!NSThread.isMainThread)return;
  UIViewController *vc=obj;if(!vc.viewIfLoaded.window||vc.presentedViewController)return;
  LEMVoice29State *st=objc_getAssociatedObject(vc,&nvEngineKey);
  if(st.submitted)return;
- if(st.rendering)return;
+ if(st.rendering){nvAlert(vc,@"Đang xử lý",nvRenderState);return;}
  if(nvSame(vc,st)&&st.output){nvPlayRendered(vc,st);return;}
  nvStop(vc);
  NSURL *source=nvOwnRecordingURL(vc);NSDictionary *fp=nvFingerprint(source);
- if(!source||!fp||!nvStopped(vc)){nvEffectState=@"Bản ghi chưa dừng hoặc không xác minh được file";nvAlert(vc,@"Chưa thể xử lý",nvEffectState);return;}
+ if(!source||!fp||!nvStopped(vc)){nvRenderState=@"Bản ghi chưa dừng hoặc không xác minh được file";nvEffectState=nvRenderState;nvAlert(vc,@"Chưa thể xử lý",nvRenderState);return;}
  st=[LEMVoice29State new];st.source=source;st.fingerprint=fp;st.rendering=YES;
  st.output=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"LEM-Voice29-%@.m4a",NSUUID.UUID.UUIDString]]];
  objc_setAssociatedObject(vc,&nvEngineKey,st,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
- nvEffectState=@"Đang xuất file giọng đã chỉnh";nvAlert(vc,@"Đang xử lý",@"Bấm Play lại sau khi trạng thái báo hoàn tất. Không tự gửi.");
+ nvRenderAttempts++;nvRenderState=@"Bắt đầu";nvEffectState=@"Đang xuất file";
  __weak UIViewController *w=vc;
+ UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Đang đổi giọng" message:@"Bắt đầu xử lý trên máy. Sẽ tự phát khi hoàn thành." preferredStyle:UIAlertControllerStyleAlert];
+ st.progress=a;
+ [a addAction:[UIAlertAction actionWithTitle:@"Hủy xử lý" style:UIAlertActionStyleCancel handler:^(UIAlertAction *x){UIViewController *v=w;if(v&&objc_getAssociatedObject(v,&nvEngineKey)==st){nvRenderState=@"Người dùng hủy";nvStop(v);}}]];
+ [vc presentViewController:a animated:YES completion:nil];
  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
- NSString *failure=nil;BOOL ok=nvRender(st.source,st.output,&failure);
- dispatch_async(dispatch_get_main_queue(),^{
- st.rendering=NO;UIViewController *v=w;
- if(!v||objc_getAssociatedObject(v,&nvEngineKey)!=st||!nvSame(v,st)||![D() boolForKey:NV]){
- [NSFileManager.defaultManager removeItemAtURL:st.output error:nil];return;}
- if(!ok){nvEffectState=failure?:@"Xuất thất bại";nvStop(v);nvAlert(v,@"Chưa xử lý được",nvEffectState);return;}
- nvRendered++;nvEffectState=@"Đã xuất AAC • bấm Play để nghe";
- if(!v.presentedViewController)nvPlayRendered(v,st);
+ NSString *failure=nil;
+ BOOL ok=nvRender(st.source,st.output,&failure,^(NSString *stage){
+ dispatch_async(dispatch_get_main_queue(),^{UIViewController *v=w;if(v&&objc_getAssociatedObject(v,&nvEngineKey)==st&&st.rendering){nvRenderState=stage;st.progress.message=stage;}});
  });
+ dispatch_async(dispatch_get_main_queue(),^{
+ UIViewController *v=w;
+ if(!v||objc_getAssociatedObject(v,&nvEngineKey)!=st||!st.rendering){[NSFileManager.defaultManager removeItemAtURL:st.output error:nil];return;}
+ nvFinishRender(v,st,ok,failure);
+ });
+ });
+ dispatch_after(dispatch_time(DISPATCH_TIME_NOW,18*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+ UIViewController *v=w;if(v&&objc_getAssociatedObject(v,&nvEngineKey)==st&&st.rendering)nvFinishRender(v,st,NO,[@"Quá thời gian tại: " stringByAppendingString:nvRenderState]);
  });
 }
 static void nvConfirmSend(id obj,SEL sel,IMP prior){
@@ -677,7 +726,7 @@ static void nvConfirmSend(id obj,SEL sel,IMP prior){
  LEMVoice29State *st=objc_getAssociatedObject(vc,&nvEngineKey);
  if(st.submitted)return;
  if(!nvSame(vc,st)||st.rendering||!st.output||!st.heard||!nvURLIvar(vc)){
- nvBlocked++;nvEffectState=@"Chặn gửi: chưa có file đã nghe hoặc bản ghi thay đổi";
+ nvBlocked++;nvSendState=@"Chặn gửi: chưa có file đã nghe hoặc bản ghi thay đổi";
  nvAlert(vc,@"Chưa gửi",@"Bấm Play để xuất file, nghe hết bản đã chỉnh rồi gửi lại. Không tự gửi giọng thật.");return;
  }
  UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Thử gửi voice đã chỉnh?" message:@"Sẽ đưa đúng file AAC đã nghe vào đường gửi Messenger gốc. Đây là bản thử nghiệm; chưa xác nhận người nhận nghe đúng. Chỉ thử trong chat của mình hoặc người biết đây là giọng đã chỉnh. Sóng âm giữ từ bản gốc." preferredStyle:UIAlertControllerStyleAlert];
@@ -691,7 +740,7 @@ static void nvConfirmSend(id obj,SEL sel,IMP prior){
  object_setIvar(v,iv,st.output);
  if(![object_getIvar(v,iv) isEqual:st.output]){object_setIvar(v,iv,st.source);nvBlocked++;nvEffectState=@"Không gán được URL";return;}
  st.submitted=YES;[st.player stop];nvHandedOff++;
- nvEffectState=@"Đã chuyển URL AAC vào đường gửi • chưa xác minh đầu nhận";
+ nvSendState=@"Đã chuyển URL AAC vào đường gửi • chưa xác minh đầu nhận";
  ((void(*)(id,SEL))prior)(v,sel);
  }@catch(NSException *e){nvEffectState=@"Luồng gửi gặp lỗi • không tự thử lại";if(!st.submitted)object_setIvar(v,iv,st.source);}
  }]];
@@ -707,7 +756,7 @@ static void nvInstallPreview(void){
  if(!nvSendReady)return;
  nvPlayReady=installIMP(c,play,imp_implementationWithBlock(^(id obj){if([D() boolForKey:NV]){nvPreview(obj);return;}((void(*)(id,SEL))originalPlay)(obj,play);}),pm);
  SEL leave=@selector(viewWillDisappear:);Method lm=class_getInstanceMethod(c,leave);
- if(exactMethod(lm,1,'v',"B")){IMP old=method_getImplementation(lm);installIMP(c,leave,imp_implementationWithBlock(^(id obj,BOOL anim){if(![obj presentedViewController])nvStop(obj);((void(*)(id,SEL,BOOL))old)(obj,leave,anim);}),lm);}
+ if(exactMethod(lm,1,'v',"B")){IMP old=method_getImplementation(lm);installIMP(c,leave,imp_implementationWithBlock(^(id obj,BOOL anim){if([obj isMovingFromParentViewController]||[obj isBeingDismissed]||[[obj navigationController] isBeingDismissed])nvStop(obj);((void(*)(id,SEL,BOOL))old)(obj,leave,anim);}),lm);}
  for(NSString *name in @[@"_HandleCancel",@"_HandleReset",@"_HandleAddRecording"]){
  SEL sel=NSSelectorFromString(name);Method m=class_getInstanceMethod(c,sel);if(!exactMethod(m,0,'v',""))continue;
  IMP old=method_getImplementation(m);installIMP(c,sel,imp_implementationWithBlock(^(id obj){nvStop(obj);((void(*)(id,SEL))old)(obj,sel);}),m);
@@ -754,10 +803,13 @@ static void nvHook(NSString *className,NSString *methodName,NSString *label,BOOL
  if(installIMP(c,sel,replacement,m)&&method_getImplementation(class_getInstanceMethod(c,sel))==replacement){[nvInstalled addObject:label];nvCounts[label]=@0;nvReady=YES;}
 }
 static NSString *nativeVoiceReport(void){
- NSMutableArray *lines=[NSMutableArray arrayWithArray:@[@"LEM Beta 29 • Native Send Test", [NSString stringWithFormat:@"Chẩn đoán: %@",[D() boolForKey:NV]?@"Bật":@"Tắt"],[NSString stringWithFormat:@"Hook cài: %lu",(unsigned long)nvInstalled.count]]];
+ NSMutableArray *lines=[NSMutableArray arrayWithArray:@[@"LEM Beta 30 • Render Fix", [NSString stringWithFormat:@"Chẩn đoán: %@",[D() boolForKey:NV]?@"Bật":@"Tắt"],[NSString stringWithFormat:@"Hook cài: %lu",(unsigned long)nvInstalled.count]]];
  for(NSString *name in nvInstalled)[lines addObject:[NSString stringWithFormat:@"%@: %@",name,nvCounts[name]?:@0]];
  [lines addObject:[@"Asset: " stringByAppendingString:nvAssetState]];
  [lines addObject:[@"Hiệu ứng: " stringByAppendingString:nvEffectState]];
+ [lines addObject:[@"Xuất âm thanh: " stringByAppendingString:nvRenderState]];
+ [lines addObject:[@"Gửi: " stringByAppendingString:nvSendState]];
+ [lines addObject:[NSString stringWithFormat:@"Lần xử lý: %lu • Lỗi: %lu",(unsigned long)nvRenderAttempts,(unsigned long)nvRenderErrors]];
  [lines addObject:[NSString stringWithFormat:@"Xuất AAC: %lu • Nghe hết: %lu • Chuyển đường gửi: %lu • Chặn: %lu",(unsigned long)nvRendered,(unsigned long)nvListened,(unsigned long)nvHandedOff,(unsigned long)nvBlocked]];
  [lines addObject:@"Không ghi âm vào log. Chuyển đường gửi không chứng minh bên nhận đã nhận đúng."];
  return [lines componentsJoinedByString:@"\n"];
@@ -828,7 +880,7 @@ static void installNativeVoice(void){
  if(p.section==1&&p.row==4){resetIndividual(self);return;}
  if(p.section==2){if(p.row==0)showNotes(self);else if(p.row==3)nativeVoiceInfo(self);return;}
  if(p.section!=3||p.row!=1)return;
- NSString *report=[NSString stringWithFormat:@"LEM Beta 29 Native Send Test\\nKhóa toàn bộ: %@\\nSố chat khóa: %lu\\nQuyết định cuối: %@\\nHook: %@\\nDisplayed: %@\\nSurfaces:\\n%@",[D() boolForKey:L]?@"Bật":@"Tắt",(unsigned long)individualLocks().count,lastLockDecision,[installedGlass componentsJoinedByString:@", "],[[activeGlass allObjects] componentsJoinedByString:@", "],[[surfaceLog array] componentsJoinedByString:@"\\n"]];
+ NSString *report=[NSString stringWithFormat:@"LEM Beta 30 Render Fix\\nKhóa toàn bộ: %@\\nSố chat khóa: %lu\\nQuyết định cuối: %@\\nHook: %@\\nDisplayed: %@\\nSurfaces:\\n%@",[D() boolForKey:L]?@"Bật":@"Tắt",(unsigned long)individualLocks().count,lastLockDecision,[installedGlass componentsJoinedByString:@", "],[[activeGlass allObjects] componentsJoinedByString:@", "],[[surfaceLog array] componentsJoinedByString:@"\\n"]];
  UIPasteboard.generalPasteboard.string=report;
  UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Đã sao chép" message:@"Gửi nội dung chẩn đoán cho em sau khi mở màn hình chat." preferredStyle:UIAlertControllerStyleAlert];[a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];
 }
@@ -964,5 +1016,5 @@ __attribute__((constructor)) static void install(void){dispatch_async(dispatch_g
  NSMutableSet *seen=[NSMutableSet new];NSUInteger hits=0;for(NSUInteger i=0;i<sizeof(targets)/sizeof(targets[0]);i++){Class c=objc_getClass(targets[i]);if(!c)continue;NSString *name=NSStringFromClass(c);if([seen containsObject:name])continue;[seen addObject:name];if(viewHook(targets[i])){hits++;[installedGlass addObject:name];}}
  installPymk();installGhost();installNativeVoice();[D() setBool:NO forKey:@"lem.extras.reply18.enabled"];[D() setBool:NO forKey:@"lem.extras.reply16.enabled"];
  BOOL locked=chatHook("MSGThreadViewController");if(!locked)locked=chatHook("HCHKitChatScreen.HCHKitChatViewController");
- NSLog(@"[LEM Mod Beta29NativeSend] glass=%lu chat=%d",(unsigned long)hits,locked);
+ NSLog(@"[LEM Mod Beta30RenderFix] glass=%lu chat=%d",(unsigned long)hits,locked);
  });}
