@@ -280,25 +280,92 @@ static UIViewController *frontController(UIWindow *w){
  if(!next||next==vc)break;vc=next;}return vc;
 }
 static NSArray *templates(void){return [D() arrayForKey:TM]?:@[];}
+static void lemAlert(UIViewController *vc,NSString *title,NSString *message){
+ if(!vc||!vc.view.window||vc.presentedViewController)return;
+ UIAlertController *a=[UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
+ [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];[vc presentViewController:a animated:YES completion:nil];
+}
+static void afterSheet(dispatch_block_t block){dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.40*NSEC_PER_SEC)),dispatch_get_main_queue(),block);}
+static void presentSheet(UIViewController *vc,UIAlertController *a){
+ if(!vc||!vc.view.window||vc.presentedViewController)return;
+ a.popoverPresentationController.sourceView=vc.view;a.popoverPresentationController.sourceRect=CGRectMake(CGRectGetMidX(vc.view.bounds),CGRectGetMidY(vc.view.bounds),1,1);
+ [vc presentViewController:a animated:YES completion:nil];
+}
+static void editTemplate(UIViewController *vc,NSString *old,NSString *draft){
+ if(!vc||vc.presentedViewController)return;
+ UIAlertController *b=[UIAlertController alertControllerWithTitle:old?@"Sửa tin nhắn mẫu":@"Thêm tin nhắn mẫu" message:@"Tối đa 500 ký tự mỗi mẫu, 20 mẫu." preferredStyle:UIAlertControllerStyleAlert];
+ [b addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=@"Nội dung mẫu";f.text=old?:draft;}];
+ [b addAction:[UIAlertAction actionWithTitle:@"Lưu" style:UIAlertActionStyleDefault handler:^(UIAlertAction *y){
+ NSString *value=[b.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+ NSMutableArray *items=[templates() mutableCopy];NSUInteger index=old?[items indexOfObject:old]:NSNotFound;
+ if(!value.length||value.length>500||([items containsObject:value]&&![value isEqual:old])||(index==NSNotFound&&items.count>=20)){
+ afterSheet(^{lemAlert(vc,@"Chưa lưu được",@"Nội dung trống, trùng hoặc vượt giới hạn.");});return;}
+ if(index!=NSNotFound)items[index]=value;else [items addObject:value];[D() setObject:items forKey:TM];
+ }]];
+ [b addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];[vc presentViewController:b animated:YES completion:nil];
+}
+static void templateActions(UIViewController *vc,NSString *item){
+ UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Quản lý mẫu" message:item preferredStyle:UIAlertControllerStyleActionSheet];
+ [a addAction:[UIAlertAction actionWithTitle:@"Sao chép" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){UIPasteboard.generalPasteboard.string=item;}]];
+ [a addAction:[UIAlertAction actionWithTitle:@"Sửa mẫu" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){afterSheet(^{editTemplate(vc,item,nil);});}]];
+ [a addAction:[UIAlertAction actionWithTitle:@"Xóa mẫu này" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){NSMutableArray *m=[templates() mutableCopy];[m removeObject:item];[D() setObject:m forKey:TM];}]];
+ [a addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];presentSheet(vc,a);
+}
 static void showTemplates(UIViewController *vc,BOOL edit){
  if(!vc||vc.presentedViewController)return;
- UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Tin nhắn mẫu" message:edit?@"Chọn để sao chép hoặc quản lý mẫu.":@"Chọn mẫu để sao chép, rồi dán và gửi khi anh muốn." preferredStyle:UIAlertControllerStyleActionSheet];
+ UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Tin nhắn mẫu" message:edit?@"Chọn một mẫu để sửa, xóa hoặc sao chép.":@"Chọn mẫu để sao chép." preferredStyle:UIAlertControllerStyleActionSheet];
  for(NSString *item in templates()){
  if(![item isKindOfClass:NSString.class])continue;
  NSString *title=item.length>70?[[item substringToIndex:70] stringByAppendingString:@"…"]:item;
- [a addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){UIPasteboard.generalPasteboard.string=item;}]];
+ [a addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){if(edit)afterSheet(^{templateActions(vc,item);});else UIPasteboard.generalPasteboard.string=item;}]];
  }
- if(edit){
- [a addAction:[UIAlertAction actionWithTitle:@"Thêm mẫu" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
- dispatch_async(dispatch_get_main_queue(),^{UIAlertController *b=[UIAlertController alertControllerWithTitle:@"Thêm tin nhắn mẫu" message:nil preferredStyle:UIAlertControllerStyleAlert];
- [b addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=@"Nội dung mẫu";}];
- [b addAction:[UIAlertAction actionWithTitle:@"Lưu" style:UIAlertActionStyleDefault handler:^(UIAlertAction *y){NSString *value=[b.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];if(!value.length||value.length>500)return;NSMutableArray *items=[templates() mutableCopy];if(items.count<20&&![items containsObject:value]){[items addObject:value];[D() setObject:items forKey:TM];}}]];
- [b addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];[vc presentViewController:b animated:YES completion:nil];});
- }]];
- [a addAction:[UIAlertAction actionWithTitle:@"Xóa tất cả mẫu" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){dispatch_async(dispatch_get_main_queue(),^{UIAlertController *b=[UIAlertController alertControllerWithTitle:@"Xóa tất cả mẫu?" message:nil preferredStyle:UIAlertControllerStyleAlert];[b addAction:[UIAlertAction actionWithTitle:@"Xóa" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *y){[D() setObject:@[] forKey:TM];}]];[b addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];[vc presentViewController:b animated:YES completion:nil];});}]];
+ if(edit)[a addAction:[UIAlertAction actionWithTitle:@"Thêm mẫu" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){afterSheet(^{editTemplate(vc,nil,nil);});}]];
+ [a addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];presentSheet(vc,a);
+}
+static UITextView *findComposerText(UIView *v,NSUInteger depth){
+ if(!v||v.hidden||depth>8)return nil;
+ if([v isKindOfClass:UITextView.class]&&((UITextView *)v).editable&&v.bounds.size.width>10&&v.bounds.size.height>10)return (UITextView *)v;
+ UITextView *only=nil;
+ for(UIView *c in v.subviews){UITextView *hit=findComposerText(c,depth+1);if(hit.isFirstResponder)return hit;if(hit){if(only&&only!=hit)return nil;only=hit;}}
+ return only;
+}
+static BOOL sameComposer(UIViewController *vc,UIView *owner,UITextView *field){
+ return vc&&owner&&field&&owner.window&&field.window==owner.window&&[field isDescendantOfView:owner]&&frontController(owner.window)==vc&&!vc.presentedViewController&&field.editable;
+}
+static void insertDraft(UIViewController *vc,UIView *owner,UITextView *field,NSString *item,NSString *snapshot){
+ if(!sameComposer(vc,owner,field)||![(field.text?:@"") isEqualToString:snapshot]){
+ lemAlert(vc,@"Không chèn mẫu",@"Ô nhập đã thay đổi. Mở lại công cụ trong cuộc chat hiện tại.");return;}
+ if(![field becomeFirstResponder]){lemAlert(vc,@"Chưa chèn được",@"Hãy dùng chức năng sao chép mẫu trong LEM Mod.");return;}
+ [field insertText:item];
+}
+static void showChatTools(UIViewController *vc,UIView *owner){
+ if(!vc||vc.presentedViewController)return;
+ UITextView *field=findComposerText(owner,0);
+ if(!field){showTemplates(vc,NO);return;}
+ NSString *draft=[field.text copy]?:@"";
+ __weak UIView *weakOwner=owner;__weak UITextView *weakField=field;__weak UIViewController *weakVC=vc;
+ UIAlertController *a=[UIAlertController alertControllerWithTitle:@"LEM • Công cụ trả lời" message:@"Chọn mẫu để chèn vào ô nhập. Anh vẫn tự bấm Gửi." preferredStyle:UIAlertControllerStyleActionSheet];
+ for(NSString *item in templates()){
+ if(![item isKindOfClass:NSString.class])continue;
+ NSString *title=item.length>60?[[item substringToIndex:60] stringByAppendingString:@"…"]:item;
+ [a addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){afterSheet(^{insertDraft(weakVC,weakOwner,weakField,item,draft);});}]];
  }
- [a addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
- a.popoverPresentationController.sourceView=vc.view;a.popoverPresentationController.sourceRect=CGRectMake(CGRectGetMidX(vc.view.bounds),CGRectGetMidY(vc.view.bounds),1,1);[vc presentViewController:a animated:YES completion:nil];
+ [a addAction:[UIAlertAction actionWithTitle:@"Gợi ý trả lời nhanh" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){afterSheet(^{
+ UIViewController *v=weakVC;if(!sameComposer(v,weakOwner,weakField))return;
+ UIAlertController *b=[UIAlertController alertControllerWithTitle:@"Chọn tình huống" message:@"Gợi ý có sẵn, không đọc tin nhắn đến." preferredStyle:UIAlertControllerStyleActionSheet];
+ NSArray *titles=@[@"Đang bận",@"Đang đi đường",@"Đã nhận thông tin",@"Xin lỗi trả lời muộn",@"Cảm ơn"];
+ NSArray *replies=@[@"Anh đang bận một chút, lát anh nhắn lại nhé.",@"Anh đang đi đường, đến nơi anh trả lời nhé.",@"Anh nhận được thông tin rồi nhé.",@"Xin lỗi vì anh trả lời hơi muộn nhé.",@"Cảm ơn em nhiều nhé!"];
+ for(NSUInteger i=0;i<titles.count;i++){NSString *reply=replies[i];[b addAction:[UIAlertAction actionWithTitle:titles[i] style:UIAlertActionStyleDefault handler:^(UIAlertAction *y){afterSheet(^{insertDraft(weakVC,weakOwner,weakField,reply,draft);});}]];}
+ [b addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];presentSheet(v,b);
+ });}]];
+ if(draft.length){
+ [a addAction:[UIAlertAction actionWithTitle:@"Lưu bản nháp thành mẫu" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){afterSheet(^{editTemplate(weakVC,nil,draft);});}]];
+ [a addAction:[UIAlertAction actionWithTitle:@"Đếm ký tự và từ" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){afterSheet(^{
+ __block NSUInteger chars=0,words=0;[draft enumerateSubstringsInRange:NSMakeRange(0,draft.length) options:NSStringEnumerationByComposedCharacterSequences usingBlock:^(NSString *sub,NSRange range,NSRange enclosing,BOOL *stop){chars++;}];
+ [draft enumerateSubstringsInRange:NSMakeRange(0,draft.length) options:NSStringEnumerationByWords usingBlock:^(NSString *sub,NSRange range,NSRange enclosing,BOOL *stop){words++;}];
+ lemAlert(weakVC,@"Thống kê bản nháp",[NSString stringWithFormat:@"%lu ký tự • %lu từ",(unsigned long)chars,(unsigned long)words]);});}]];
+ }
+ [a addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];presentSheet(vc,a);
 }
 static void editNote(UIViewController *vc,NSString *name){
  NSDictionary *notes=[D() dictionaryForKey:NT]?:@{};
@@ -329,7 +396,7 @@ static void quickTap(id owner,SEL cmd,UITapGestureRecognizer *g){
 }
 static void templateTap(id owner,SEL cmd,UILongPressGestureRecognizer *g){
  if(g.state!=UIGestureRecognizerStateBegan||!g.view.window)return;
- UIViewController *vc=frontController(g.view.window);showTemplates(vc,NO);
+ UIViewController *vc=frontController(g.view.window);showChatTools(vc,g.view);
 }
 static void attachChatTools(UIViewController *vc){
  if(![D() boolForKey:QP]||!vc.isViewLoaded||objc_getAssociatedObject(vc,&kQuickGesture))return;
@@ -371,13 +438,13 @@ static void installExtras(void){
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView{return 4;}
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s{return s==0?6:s==1?3:s==2?3:2;}
 - (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s{return s==0?@"GIAO DIỆN":s==1?@"BẢO MẬT":s==2?@"CÔNG CỤ CHAT":@"CHẨN ĐOÁN";}
-- (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s{return s==0?@"Nền Beta 10. Chỉ áp kính trong cuộc chat, không chỉnh tìm kiếm. Mức trong suốt giảm nền gốc, không đổi màu chủ đề.":s==1?@"Face ID giữ nguyên. Che đa nhiệm chỉ giảm lộ nội dung khi chuyển ứng dụng, không thay thế bảo mật của Messenger.":s==2?@"Giữ hai ngón trên ô nhập để mở mẫu. Mẫu chỉ sao chép, không tự gửi. Ghi chú theo biệt danh tự đặt.":@"Chỉ ghi tên lớp giao diện, không ghi nội dung tin nhắn.";}
+- (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s{return s==0?@"Nền Beta 10. Chỉ áp kính trong cuộc chat, không chỉnh tìm kiếm. Mức trong suốt giảm nền gốc, không đổi màu chủ đề.":s==1?@"Face ID giữ nguyên. Che đa nhiệm chỉ giảm lộ nội dung khi chuyển ứng dụng, không thay thế bảo mật của Messenger.":s==2?@"Giữ hai ngón trên ô nhập để mở công cụ trả lời. Chèn mẫu, gợi ý theo tình huống, lưu nháp và đếm ký tự. Không tự gửi.":@"Chỉ ghi tên lớp giao diện, không ghi nội dung tin nhắn.";}
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)p{
  UITableViewCell *c=[[UITableViewCell alloc]initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
  if(p.section==3&&p.row==1){c.textLabel.text=@"Sao chép chẩn đoán kính";c.detailTextLabel.text=[NSString stringWithFormat:@"%lu lớp đã hiển thị",(unsigned long)activeGlass.count];c.imageView.image=[UIImage systemImageNamed:@"doc.on.doc"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
  if(p.section==0&&p.row==4){c.textLabel.text=@"Khôi phục mức Beta 10";c.imageView.image=[UIImage systemImageNamed:@"arrow.counterclockwise"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
  if(p.section==2&&p.row==2){c.textLabel.text=@"Ẩn gợi ý kết bạn";c.detailTextLabel.text=pymkHooks?@"Thử nghiệm · mở lại Messenger":@"Chưa nhận diện được hàm hỗ trợ";c.imageView.image=[UIImage systemImageNamed:@"person.crop.circle.badge.minus"];UISwitch *sw=[UISwitch new];sw.on=[D() boolForKey:PY];sw.enabled=pymkHooks>0;sw.tag=7;[sw addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];c.accessoryView=sw;c.selectionStyle=UITableViewCellSelectionStyleNone;return c;}
- if(p.section==2){c.textLabel.text=p.row==0?@"Tin nhắn mẫu":@"Ghi chú liên hệ";c.detailTextLabel.text=p.row==0?@"Thêm, sao chép và dán":@"Sổ tay cục bộ theo biệt danh";c.imageView.image=[UIImage systemImageNamed:p.row==0?@"text.bubble":@"note.text"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
+ if(p.section==2){c.textLabel.text=p.row==0?@"Tin nhắn mẫu":@"Ghi chú liên hệ";c.detailTextLabel.text=p.row==0?@"Thêm, sửa, xóa từng mẫu":@"Sổ tay cục bộ theo biệt danh";c.imageView.image=[UIImage systemImageNamed:p.row==0?@"text.bubble":@"note.text"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
  c.selectionStyle=UITableViewCellSelectionStyleNone;
  if(p.section==0&&(p.row==1||p.row==3)){
  NSString *key=p.row==1?IN:BI;c.textLabel.text=[NSString stringWithFormat:@"Trong suốt: %.0f%%",[D() doubleForKey:key]];
@@ -404,7 +471,7 @@ static void installExtras(void){
  if(p.section==0&&p.row==4){[D() setInteger:88 forKey:IN];[D() setInteger:44 forKey:BI];[t reloadData];for(UIView *v in glassViews.allObjects)[v setNeedsLayout];return;}
  if(p.section==2){if(p.row==0)showTemplates(self,YES);else if(p.row==1)showNotes(self);return;}
  if(p.section!=3||p.row!=1)return;
- NSString *report=[NSString stringWithFormat:@"LEM Beta 15\\nHook: %@\\nDisplayed: %@\\nSurfaces:\\n%@",[installedGlass componentsJoinedByString:@", "],[[activeGlass allObjects] componentsJoinedByString:@", "],[[surfaceLog array] componentsJoinedByString:@"\\n"]];
+ NSString *report=[NSString stringWithFormat:@"LEM Beta 16\\nHook: %@\\nDisplayed: %@\\nSurfaces:\\n%@",[installedGlass componentsJoinedByString:@", "],[[activeGlass allObjects] componentsJoinedByString:@", "],[[surfaceLog array] componentsJoinedByString:@"\\n"]];
  UIPasteboard.generalPasteboard.string=report;
  UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Đã sao chép" message:@"Gửi nội dung chẩn đoán cho em sau khi mở màn hình chat." preferredStyle:UIAlertControllerStyleAlert];[a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];
 }
@@ -482,5 +549,5 @@ __attribute__((constructor)) static void install(void){dispatch_async(dispatch_g
  NSMutableSet *seen=[NSMutableSet new];NSUInteger hits=0;for(NSUInteger i=0;i<sizeof(targets)/sizeof(targets[0]);i++){Class c=objc_getClass(targets[i]);if(!c)continue;NSString *name=NSStringFromClass(c);if([seen containsObject:name])continue;[seen addObject:name];if(viewHook(targets[i])){hits++;[installedGlass addObject:name];}}
  installPymk();
  BOOL locked=chatHook("MSGThreadViewController");if(!locked)locked=chatHook("HCHKitChatScreen.HCHKitChatViewController");
- NSLog(@"[LEM Mod Beta15] glass=%lu chat=%d",(unsigned long)hits,locked);
+ NSLog(@"[LEM Mod Beta16] glass=%lu chat=%d",(unsigned long)hits,locked);
  });}
