@@ -92,7 +92,7 @@ static void restoreSearchField(UITextField *f){
  objc_setAssociatedObject(f,&kSearchOriginal,nil,1);objc_setAssociatedObject(f,&kSearchApplied,nil,1);
 }
 static void removeGlass(UIView *v){
- for(UITextField *f in searchFields.allObjects)if(f==v||[f isDescendantOfView:v])restoreSearchField(f);
+ if(objc_getAssociatedObject(v,&kGlass))for(UITextField *f in searchFields.allObjects)if(f==v||[f isDescendantOfView:v])restoreSearchField(f);
  UIVisualEffectView *fx=objc_getAssociatedObject(v,&kGlass);if(fx){[fx removeFromSuperview];objc_setAssociatedObject(v,&kGlass,nil,1);}
  UIColor *old=objc_getAssociatedObject(v,&kOriginal);
  if(old&&[v.backgroundColor isEqual:UIColor.clearColor])v.backgroundColor=old;
@@ -247,8 +247,8 @@ static void fadeSearchField(UITextField *f){
  if(old[1]!=nilValue){
  // Replace only the field background image, never the text or search icon.
  UIImage *source=old[1];
- UIGraphicsImageRenderer *renderer=[[UIGraphicsImageRenderer alloc]initWithSize:source.size];
  if(source.size.width>0&&source.size.height>0&&source.size.width<2048&&source.size.height<2048){
+ UIGraphicsImageRenderer *renderer=[[UIGraphicsImageRenderer alloc]initWithSize:source.size];
  NSNumber *level=@([D() doubleForKey:SI]);static char kSearchImageLevel;
  if(last&&[objc_getAssociatedObject(f,&kSearchImageLevel) isEqual:level]&&currentImage==last[1]&&last[1]!=nilValue)newImage=last[1];
  else{newImage=[renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx){[source drawInRect:(CGRect){CGPointZero,source.size} blendMode:kCGBlendModeNormal alpha:1-strength(SI)];}];newImage=[newImage resizableImageWithCapInsets:source.capInsets resizingMode:source.resizingMode];objc_setAssociatedObject(f,&kSearchImageLevel,level,1);}
