@@ -1,4 +1,4 @@
-name: LEM Mod Beta 33 Ogg Opus
+name: LEM Mod Beta 34 WORLD Voice
 on:
   push:
     branches: [lem-beta2-build]
@@ -17,15 +17,28 @@ jobs:
           cmake -S /tmp/opus-1.5.2 -B /tmp/opus-ios -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.1 -DCMAKE_BUILD_TYPE=Release -DOPUS_BUILD_SHARED_LIBRARY=OFF -DOPUS_BUILD_TESTING=OFF -DOPUS_BUILD_PROGRAMS=OFF -DBUILD_SHARED_LIBS=OFF
           cmake --build /tmp/opus-ios --config Release --parallel 4
           test -f /tmp/opus-ios/libopus.a
+      - name: Build and smoke-test WORLD
+        run: |
+          git clone https://github.com/mmorise/World.git /tmp/world
+          git -C /tmp/world checkout 13afdd6df75efb85c0c90ab15a3e65014fffd04c
+          clang++ -std=c++17 -O2 -DLEM_WORLD_TEST -I/tmp/world/src lem-beta2/LemWorld.cpp /tmp/world/src/*.cpp -o /tmp/world-test
+          /tmp/world-test
+          mkdir -p /tmp/world-objects out
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          for f in /tmp/world/src/*.cpp lem-beta2/LemWorld.cpp; do
+            xcrun --sdk iphoneos clang++ -target arm64-apple-ios15.1 -isysroot "$SDK" -std=c++17 -O2 -I/tmp/world/src -c "$f" -o "/tmp/world-objects/$(basename "$f").o"
+          done
+          cp /tmp/world/LICENSE.txt out/WORLD-LICENSE.txt
+          cp /tmp/opus-1.5.2/COPYING out/OPUS-LICENSE.txt
       - name: Compile iOS arm64 dylib
         run: |
           mkdir -p out
           SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
-          xcrun --sdk iphoneos clang -target arm64-apple-ios15.1 -isysroot "$SDK" -fobjc-arc -fblocks -Os -dynamiclib -framework AVFoundation -framework UIKit -framework Foundation -framework LocalAuthentication -framework CoreGraphics -framework QuartzCore -Wl,-install_name,@rpath/LemExtras.dylib -I/tmp/opus-1.5.2/include lem-beta2/LemExtras.m /tmp/opus-ios/libopus.a -o out/LemExtras.dylib
+          xcrun --sdk iphoneos clang -target arm64-apple-ios15.1 -isysroot "$SDK" -fobjc-arc -fblocks -Os -dynamiclib -framework AVFoundation -framework UIKit -framework Foundation -framework LocalAuthentication -framework CoreGraphics -framework QuartzCore -Wl,-install_name,@rpath/LemExtras.dylib -I/tmp/opus-1.5.2/include lem-beta2/LemExtras.m /tmp/opus-ios/libopus.a /tmp/world-objects/*.o -lc++ -o out/LemExtras.dylib
           xcrun vtool -show-build out/LemExtras.dylib
           otool -L out/LemExtras.dylib
       - uses: actions/upload-artifact@v4
         with:
-          name: LemExtras-Beta33-OggOpus
-          path: out/LemExtras.dylib
+          name: LemExtras-Beta34-WORLDVoice
+          path: out/
           if-no-files-found: error
