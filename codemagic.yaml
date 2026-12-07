@@ -1,0 +1,65 @@
+workflows:
+  lem-beta35-dylib:
+    name: LEM Beta 35 Whisper and ElevenLabs ARM64
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+    scripts:
+      - name: Verify build environment
+        script: |
+            set -euo pipefail
+            xcodebuild -version
+            cmake --version
+            xcrun --sdk iphoneos --show-sdk-path
+      - name: Build libopus 1.5.2 for iOS
+        script: |
+            set -euo pipefail
+            curl --fail --location --retry 2 https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz -o /tmp/opus.tar.gz
+            tar xzf /tmp/opus.tar.gz -C /tmp
+            cmake -S /tmp/opus-1.5.2 -B /tmp/opus-ios -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.1 -DCMAKE_BUILD_TYPE=Release -DOPUS_BUILD_SHARED_LIBRARY=OFF -DOPUS_BUILD_TESTING=OFF -DOPUS_BUILD_PROGRAMS=OFF -DBUILD_SHARED_LIBS=OFF
+            cmake --build /tmp/opus-ios --config Release --parallel 4
+            test -f /tmp/opus-ios/libopus.a
+      - name: Build and smoke-test WORLD
+        script: |
+            set -euo pipefail
+            git clone https://github.com/mmorise/World.git /tmp/world
+            git -C /tmp/world checkout 13afdd6df75efb85c0c90ab15a3e65014fffd04c
+            clang++ -std=c++17 -O2 -DLEM_WORLD_TEST -I/tmp/world/src lem-beta2/LemWorld.cpp /tmp/world/src/*.cpp -o /tmp/world-test
+            say -o /tmp/lem-fixture.aiff "This is a synthetic voice effect test."
+            afconvert -f WAVE -d LEI16@16000 -c 1 /tmp/lem-fixture.aiff /tmp/lem-fixture.wav
+            python3 -c 'import wave,struct,array; w=wave.open("/tmp/lem-fixture.wav"); assert w.getframerate()==16000 and w.getnchannels()==1 and w.getsampwidth()==2; x=array.array("h",w.readframes(w.getnframes())); open("/tmp/lem-fixture.f32","wb").write(array.array("f",(v/32768 for v in x)).tobytes())'
+            /tmp/world-test /tmp/lem-fixture.f32
+            mkdir -p /tmp/world-objects out
+            SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+            for f in /tmp/world/src/*.cpp lem-beta2/LemWorld.cpp; do
+              xcrun --sdk iphoneos clang++ -target arm64-apple-ios15.1 -isysroot "$SDK" -std=c++17 -O2 -I/tmp/world/src -c "$f" -o "/tmp/world-objects/$(basename "$f").o"
+            done
+            cp /tmp/world/LICENSE.txt out/WORLD-LICENSE.txt
+            cp /tmp/opus-1.5.2/COPYING out/OPUS-LICENSE.txt
+      - name: Build Whisper 1.7.6 for iOS (CPU only)
+        script: |
+            set -euo pipefail
+            git clone --depth 1 --branch v1.7.6 https://github.com/ggml-org/whisper.cpp.git /tmp/whisper
+            cmake -S /tmp/whisper -B /tmp/whisper-ios -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.1 -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_EXAMPLES=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DGGML_METAL=OFF -DGGML_OPENMP=OFF -DGGML_NATIVE=OFF -DGGML_BLAS=OFF -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO
+            cmake --build /tmp/whisper-ios --config Release --parallel 4
+            mkdir -p out
+            cp /tmp/whisper/LICENSE out/WHISPER-LICENSE.txt
+            test -f /tmp/whisper-ios/src/libwhisper.a
+      - name: Compile iOS arm64 dylib
+        script: |
+            set -euo pipefail
+            mkdir -p out
+            SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+            xcrun --sdk iphoneos clang -target arm64-apple-ios15.1 -isysroot "$SDK" -fobjc-arc -fblocks -Os -dynamiclib -framework AVFoundation -framework UIKit -framework Foundation -framework LocalAuthentication -framework CoreGraphics -framework QuartzCore -Wl,-install_name,@rpath/LemExtras.dylib -I/tmp/opus-1.5.2/include -I/tmp/whisper/include -I/tmp/whisper/ggml/include lem-beta2/LemExtras.m /tmp/opus-ios/libopus.a /tmp/world-objects/*.o /tmp/whisper-ios/src/libwhisper.a $(find /tmp/whisper-ios/ggml -name 'libggml*.a') -framework Accelerate -lc++ -o out/LemExtras.dylib
+            xcrun vtool -show-build out/LemExtras.dylib
+            otool -L out/LemExtras.dylib
+      - name: Verify output
+        script: |
+            set -euo pipefail
+            test -s out/LemExtras.dylib
+            xcrun lipo out/LemExtras.dylib -verify_arch arm64
+            shasum -a 256 out/LemExtras.dylib
+    artifacts:
+      - out/LemExtras.dylib
+      - out/*-LICENSE.txt
