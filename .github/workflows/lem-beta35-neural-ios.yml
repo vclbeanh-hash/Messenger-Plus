@@ -8,7 +8,7 @@ permissions:
 jobs:
   arm64:
     runs-on: macos-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Fetch pinned C API runtime
@@ -63,8 +63,27 @@ jobs:
           xcrun nm -gU "$LIB" | grep '_lem_neural_synthesize'
           grep -qi 'platform IOS' out/platform.txt
           xcrun lipo "$LIB" -verify_arch arm64
+      - name: Build SEA-G2P for iOS and stage official model
+        run: |
+          git clone https://github.com/pnnbao97/sea-g2p.git "$RUNNER_TEMP/sea-g2p"
+          git -C "$RUNNER_TEMP/sea-g2p" checkout b98ca19a1365662d70b06bf4e85dd97256629f65
+          rustup target add aarch64-apple-ios
+          export IPHONEOS_DEPLOYMENT_TARGET=17.0
+          export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
+          cd "$RUNNER_TEMP/sea-g2p"
+          cargo build --release --target aarch64-apple-ios --no-default-features --features capi
+          LIB="$PWD/target/aarch64-apple-ios/release/libsea_g2p_rs.dylib"
+          xcrun lipo "$LIB" -verify_arch arm64
+          xcrun vtool -show-build "$LIB" | tee "$GITHUB_WORKSPACE/out/g2p-platform.txt"
+          grep -qi 'platform IOS' "$GITHUB_WORKSPACE/out/g2p-platform.txt"
+          xcrun nm -gU "$LIB" | grep '_sea_g2p_phonemize'
+          cp "$LIB" "$GITHUB_WORKSPACE/out/"
+          cp python/sea_g2p/sea_g2p.bin "$GITHUB_WORKSPACE/out/"
+          cd "$GITHUB_WORKSPACE"
+          curl --fail --location --retry 2 "https://huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Turbo/resolve/main/gguf/vieneu-v3-turbo-q8_0.gguf" -o out/vieneu-v3-turbo-q8_0.gguf
+          python3 -c 'from pathlib import Path; p=Path("out/vieneu-v3-turbo-q8_0.gguf"); assert p.stat().st_size > 1000000; assert p.open("rb").read(4)==b"GGUF"'
       - uses: actions/upload-artifact@v4
         with:
-          name: LEM-Beta35-Neural-iOS-Bridge
+          name: LEM-Beta35-Neural-iOS-Runtime
           path: out/
           if-no-files-found: error
