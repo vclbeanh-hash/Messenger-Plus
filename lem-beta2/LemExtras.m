@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <opus.h>
 #import <LocalAuthentication/LocalAuthentication.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
@@ -519,7 +520,7 @@ static void resetIndividual(UIViewController *vc){
 
 
 
-static NSString *const NV=@"lem.voice32.nativeSendTest";
+static NSString *const NV=@"lem.voice33.oggSendTest";
 static BOOL nvReady;
 static NSMutableArray<NSString *> *nvInstalled;
 static NSMutableDictionary<NSString *,NSNumber *> *nvCounts;
@@ -617,6 +618,48 @@ static NSString *nvContainer(NSURL *url){
  return @"unknown";
  }@catch(NSException *e){return @"unknown";}
 }
+// Ogg framing, RFC 3533/7845. Each packet is contained in a single page.
+static void nvLE(unsigned char *p,uint64_t n,unsigned count){for(unsigned i=0;i<count;i++)p[i]=(unsigned char)(n>>(8*i));}
+static BOOL nvOggPage(NSMutableData *out,const unsigned char *packet,NSUInteger length,uint32_t serial,uint32_t seq,uint64_t granule,unsigned flags){
+ NSUInteger segments=length/255+1;
+ if(segments>255)return NO;
+ NSMutableData *page=[NSMutableData dataWithLength:27+segments+length];
+ unsigned char *p=page.mutableBytes;
+ memcpy(p,"OggS",4);p[5]=flags;nvLE(p+6,granule,8);nvLE(p+14,serial,4);nvLE(p+18,seq,4);p[26]=(unsigned char)segments;
+ for(NSUInteger j=0;j<segments;j++)p[27+j]=(unsigned char)(j+1<segments?255:length%255);
+ memcpy(p+27+segments,packet,length);
+ uint32_t crc=0;
+ for(NSUInteger j=0;j<page.length;j++){crc^=(uint32_t)p[j]<<24;for(int k=0;k<8;k++)crc=(crc<<1)^((crc&0x80000000u)?0x04c11db7u:0);}
+ nvLE(p+22,crc,4);[out appendData:page];return YES;
+}
+static BOOL nvWriteOgg(AVAudioPCMBuffer *pcm,NSURL *dest,NSString *__strong *failure){
+ int rate=(int)llround(pcm.format.sampleRate),channels=(int)pcm.format.channelCount;
+ if((rate!=8000&&rate!=12000&&rate!=16000&&rate!=24000&&rate!=48000)||channels<1||channels>2||!pcm.floatChannelData||pcm.frameLength==0){*failure=@"PCM không phù hợp encoder Opus";return NO;}
+ int rc=0;OpusEncoder *enc=opus_encoder_create(rate,channels,OPUS_APPLICATION_AUDIO,&rc);
+ if(!enc||rc!=OPUS_OK){if(enc)opus_encoder_destroy(enc);*failure=@"Không mở được libopus";return NO;}
+ @try{
+ int lookahead=0;
+ if(opus_encoder_ctl(enc,OPUS_GET_LOOKAHEAD(&lookahead))!=OPUS_OK||lookahead<0||lookahead*(48000/rate)>65535||opus_encoder_ctl(enc,OPUS_SET_BITRATE(channels==1?32000:64000))!=OPUS_OK){*failure=@"Không thiết lập được Opus";return NO;}
+ uint32_t serial=arc4random(),seq=0;uint64_t scale=48000/rate;
+ unsigned char head[19]={0};memcpy(head,"OpusHead",8);head[8]=1;head[9]=(unsigned char)channels;nvLE(head+10,lookahead*scale,2);nvLE(head+12,rate,4);
+ unsigned char tags[24]={0};memcpy(tags,"OpusTags",8);nvLE(tags+8,8,4);memcpy(tags+12,"LEMVoice",8);
+ NSMutableData *out=[NSMutableData data];
+ if(!nvOggPage(out,head,sizeof(head),serial,seq++,0,2)||!nvOggPage(out,tags,sizeof(tags),serial,seq++,0,0)){*failure=@"Không tạo được header Ogg";return NO;}
+ int frame=rate/50;float samples[1920];unsigned char packet[4000];
+ uint64_t total=(uint64_t)pcm.frameLength+lookahead;
+ NSTimeInterval deadline=NSProcessInfo.processInfo.systemUptime+10;
+ for(uint64_t pos=0;pos<total;pos+=frame){
+ if(NSProcessInfo.processInfo.systemUptime>deadline){*failure=@"Mã hóa Opus quá thời gian";return NO;}
+ for(int i=0;i<frame;i++)for(int c=0;c<channels;c++){uint64_t at=pos+i;float v=at<pcm.frameLength?pcm.floatChannelData[c][at]:0;samples[i*channels+c]=isfinite(v)?fmaxf(-1,fminf(1,v)):0;}
+ int n=opus_encode_float(enc,samples,frame,packet,sizeof(packet));
+ BOOL last=pos+frame>=total;uint64_t granule=(last?total:pos+frame)*scale;
+ if(n<=0||!nvOggPage(out,packet,n,serial,seq++,granule,last?4:0)){*failure=@"Mã hóa hoặc đóng gói Ogg thất bại";return NO;}
+ }
+ NSError *err=nil;if(![out writeToURL:dest options:NSDataWritingAtomic error:&err]){*failure=nvError(@"Ghi Ogg thất bại",err);return NO;}
+ return YES;
+ }@finally{opus_encoder_destroy(enc);}
+}
+
 static BOOL nvRender(NSURL *source,NSURL *dest,NSString *__strong *failure,void(^stage)(NSString *)){
  @autoreleasepool{
  @try{
@@ -631,7 +674,9 @@ static BOOL nvRender(NSURL *source,NSURL *dest,NSString *__strong *failure,void(
  AudioFormatID codec=asbd->mFormatID;
  if(codec!=kAudioFormatOpus&&codec!=kAudioFormatMPEG4AAC){*failure=[NSString stringWithFormat:@"Codec nguồn chưa hỗ trợ (%08x)",(unsigned)codec];return NO;}
  NSString *container=nvContainer(source);
- if(![container isEqual:@"caf"]&&![container isEqual:@"mp4"]){*failure=[@"Chưa hỗ trợ vỏ file " stringByAppendingString:container];return NO;}
+ if(![container isEqual:@"caf"]&&![container isEqual:@"mp4"]&&![container isEqual:@"ogg"]){*failure=[@"Chưa hỗ trợ vỏ file " stringByAppendingString:container];return NO;}
+ BOOL ogg=[container isEqual:@"ogg"];
+ if(ogg&&codec!=kAudioFormatOpus){*failure=@"Ogg không chứa Opus";return NO;}
  stage([NSString stringWithFormat:@"Nguồn %@ / %@",codec==kAudioFormatOpus?@"Opus":@"AAC",container]);
  AVAudioFramePosition target=file.length;
  if(target>UINT32_MAX){*failure=@"Bản ghi quá dài";return NO;}
@@ -654,8 +699,9 @@ static BOOL nvRender(NSURL *source,NSURL *dest,NSString *__strong *failure,void(
  // Ask the system encoder to preserve codec, sample rate and channel count.
  NSDictionary *settings=@{AVFormatIDKey:@(codec),AVSampleRateKey:@(fmt.sampleRate),AVNumberOfChannelsKey:@(fmt.channelCount)};
  stage([NSString stringWithFormat:@"Mở encoder %@ / %@",codec==kAudioFormatOpus?@"Opus":@"AAC",container]);err=nil;
- AVAudioFile *writer=[[AVAudioFile alloc]initForWriting:dest settings:settings commonFormat:AVAudioPCMFormatFloat32 interleaved:NO error:&err];
- if(!writer){[node stop];[engine stop];*failure=nvError(@"Không mở được encoder cùng định dạng nguồn",err);return NO;}
+ AVAudioFile *writer=ogg?nil:[[AVAudioFile alloc]initForWriting:dest settings:settings commonFormat:AVAudioPCMFormatFloat32 interleaved:NO error:&err];
+ AVAudioPCMBuffer *rendered=ogg?[[AVAudioPCMBuffer alloc]initWithPCMFormat:fmt frameCapacity:(AVAudioFrameCount)target]:nil;
+ if((ogg&&!rendered)||(!ogg&&!writer)){[node stop];[engine stop];*failure=nvError(@"Không mở được encoder cùng định dạng nguồn",err);return NO;}
  AVAudioPCMBuffer *buf=[[AVAudioPCMBuffer alloc]initWithPCMFormat:engine.manualRenderingFormat frameCapacity:engine.manualRenderingMaximumFrameCount];
  AVAudioFramePosition written=0;NSUInteger stalled=0;BOOL ok=buf!=nil;
  NSTimeInterval deadline=NSProcessInfo.processInfo.systemUptime+12;
@@ -665,12 +711,15 @@ static BOOL nvRender(NSURL *source,NSURL *dest,NSString *__strong *failure,void(
  AVAudioFrameCount count=(AVAudioFrameCount)MIN((AVAudioFramePosition)buf.frameCapacity,target-written);
  err=nil;AVAudioEngineManualRenderingStatus status=[engine renderOffline:count toBuffer:buf error:&err];
  if(status==AVAudioEngineManualRenderingStatusSuccess&&buf.frameLength>0){
- if(![writer writeFromBuffer:buf error:&err]){*failure=nvError(@"Ghi audio thất bại",err);ok=NO;break;}written+=buf.frameLength;stalled=0;
+ if(buf.frameLength>target-written){*failure=@"Render vượt số mẫu";ok=NO;break;}
+ if(ogg){if(!buf.floatChannelData||!rendered.floatChannelData){*failure=@"PCM không tương thích";ok=NO;break;}for(unsigned c=0;c<fmt.channelCount;c++)memcpy(rendered.floatChannelData[c]+written,buf.floatChannelData[c],buf.frameLength*sizeof(float));}
+ else if(![writer writeFromBuffer:buf error:&err]){*failure=nvError(@"Ghi audio thất bại",err);ok=NO;break;}written+=buf.frameLength;stalled=0;
  }else if(status==AVAudioEngineManualRenderingStatusCannotDoInCurrentContext||status==AVAudioEngineManualRenderingStatusInsufficientDataFromInputNode){if(++stalled>80){*failure=[NSString stringWithFormat:@"Render không có mẫu (%ld)",(long)status];ok=NO;}}
  else {*failure=nvError([NSString stringWithFormat:@"Render lỗi (%ld)",(long)status],err);ok=NO;}
  }
  [node stop];[engine stop];writer=nil;
  if(!ok||written!=target){if(!*failure)*failure=@"Render không hoàn thành";return NO;}
+ if(ogg){rendered.frameLength=(AVAudioFrameCount)written;stage(@"Mã hóa Opus và đóng gói Ogg");if(!nvWriteOgg(rendered,dest,failure))return NO;}
  stage(@"Xác minh codec, vỏ file và thời lượng");err=nil;
  AVAudioFile *verify=[[AVAudioFile alloc]initForReading:dest error:&err];
  double seconds=verify&&verify.processingFormat.sampleRate>0?verify.length/verify.processingFormat.sampleRate:0;
@@ -720,10 +769,10 @@ static void nvPreview(id obj){
  if(!source||!fp||!nvStopped(vc)){nvRenderState=@"Bản ghi chưa dừng hoặc không xác minh được file";nvEffectState=nvRenderState;nvAlert(vc,@"Chưa thể xử lý",nvRenderState);return;}
  NSString *container=nvContainer(source);
  nvContainerState=container;
- NSString *ext=[container isEqual:@"caf"]?@"caf":([container isEqual:@"mp4"]?@"mp4":nil);
+ NSString *ext=[container isEqual:@"ogg"]?@"ogg":([container isEqual:@"caf"]?@"caf":([container isEqual:@"mp4"]?@"mp4":nil));
  if(!ext){nvRenderErrors++;nvRenderState=[@"Chưa hỗ trợ vỏ file " stringByAppendingString:container];nvEffectState=nvRenderState;nvAlert(vc,@"Chưa xử lý được",nvRenderState);return;}
  st=[LEMVoice29State new];st.source=source;st.fingerprint=fp;st.rendering=YES;
- st.output=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"LEM-Voice32-%@.%@",NSUUID.UUID.UUIDString,ext]]];
+ st.output=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"LEM-Voice33-%@.%@",NSUUID.UUID.UUIDString,ext]]];
  objc_setAssociatedObject(vc,&nvEngineKey,st,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
  nvRenderAttempts++;nvRenderState=@"Bắt đầu";nvEffectState=@"Đang xuất file";
  __weak UIViewController *w=vc;
@@ -790,7 +839,7 @@ static void nvInstallPreview(void){
  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
  NSURL *dir=[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES];
  for(NSURL *u in [NSFileManager.defaultManager contentsOfDirectoryAtURL:dir includingPropertiesForKeys:@[NSURLContentModificationDateKey] options:0 error:nil]){
- if(!([u.lastPathComponent hasPrefix:@"LEM-Voice29-"]&&[u.pathExtension isEqual:@"m4a"])&&!([u.lastPathComponent hasPrefix:@"LEM-Voice32-"]&&[@[@"caf",@"mp4"] containsObject:u.pathExtension]))continue;
+ if(!([u.lastPathComponent hasPrefix:@"LEM-Voice29-"]&&[u.pathExtension isEqual:@"m4a"])&&!([u.lastPathComponent hasPrefix:@"LEM-Voice33-"]&&[@[@"caf",@"mp4",@"ogg"] containsObject:u.pathExtension]))continue;
  NSDate *date=nil;[u getResourceValue:&date forKey:NSURLContentModificationDateKey error:nil];
  if(date&&[date timeIntervalSinceNow]<-172800)[NSFileManager.defaultManager removeItemAtURL:u error:nil];
  }
@@ -828,7 +877,7 @@ static void nvHook(NSString *className,NSString *methodName,NSString *label,BOOL
  if(installIMP(c,sel,replacement,m)&&method_getImplementation(class_getInstanceMethod(c,sel))==replacement){[nvInstalled addObject:label];nvCounts[label]=@0;nvReady=YES;}
 }
 static NSString *nativeVoiceReport(void){
- NSMutableArray *lines=[NSMutableArray arrayWithArray:@[@"LEM Beta 32 • Opus Native", [NSString stringWithFormat:@"Chẩn đoán: %@",[D() boolForKey:NV]?@"Bật":@"Tắt"],[NSString stringWithFormat:@"Hook cài: %lu",(unsigned long)nvInstalled.count]]];
+ NSMutableArray *lines=[NSMutableArray arrayWithArray:@[@"LEM Beta 33 • Ogg Opus", [NSString stringWithFormat:@"Chẩn đoán: %@",[D() boolForKey:NV]?@"Bật":@"Tắt"],[NSString stringWithFormat:@"Hook cài: %lu",(unsigned long)nvInstalled.count]]];
  for(NSString *name in nvInstalled)[lines addObject:[NSString stringWithFormat:@"%@: %@",name,nvCounts[name]?:@0]];
  [lines addObject:[@"Asset: " stringByAppendingString:nvAssetState]];
  [lines addObject:[@"Hiệu ứng: " stringByAppendingString:nvEffectState]];
@@ -906,7 +955,7 @@ static void installNativeVoice(void){
  if(p.section==1&&p.row==4){resetIndividual(self);return;}
  if(p.section==2){if(p.row==0)showNotes(self);else if(p.row==3)nativeVoiceInfo(self);return;}
  if(p.section!=3||p.row!=1)return;
- NSString *report=[NSString stringWithFormat:@"LEM Beta 32 Opus Native\\nKhóa toàn bộ: %@\\nSố chat khóa: %lu\\nQuyết định cuối: %@\\nHook: %@\\nDisplayed: %@\\nSurfaces:\\n%@",[D() boolForKey:L]?@"Bật":@"Tắt",(unsigned long)individualLocks().count,lastLockDecision,[installedGlass componentsJoinedByString:@", "],[[activeGlass allObjects] componentsJoinedByString:@", "],[[surfaceLog array] componentsJoinedByString:@"\\n"]];
+ NSString *report=[NSString stringWithFormat:@"LEM Beta 33 Ogg Opus\\nKhóa toàn bộ: %@\\nSố chat khóa: %lu\\nQuyết định cuối: %@\\nHook: %@\\nDisplayed: %@\\nSurfaces:\\n%@",[D() boolForKey:L]?@"Bật":@"Tắt",(unsigned long)individualLocks().count,lastLockDecision,[installedGlass componentsJoinedByString:@", "],[[activeGlass allObjects] componentsJoinedByString:@", "],[[surfaceLog array] componentsJoinedByString:@"\\n"]];
  UIPasteboard.generalPasteboard.string=report;
  UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Đã sao chép" message:@"Gửi nội dung chẩn đoán cho em sau khi mở màn hình chat." preferredStyle:UIAlertControllerStyleAlert];[a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];
 }
@@ -1042,5 +1091,5 @@ __attribute__((constructor)) static void install(void){dispatch_async(dispatch_g
  NSMutableSet *seen=[NSMutableSet new];NSUInteger hits=0;for(NSUInteger i=0;i<sizeof(targets)/sizeof(targets[0]);i++){Class c=objc_getClass(targets[i]);if(!c)continue;NSString *name=NSStringFromClass(c);if([seen containsObject:name])continue;[seen addObject:name];if(viewHook(targets[i])){hits++;[installedGlass addObject:name];}}
  installPymk();installGhost();installNativeVoice();[D() setBool:NO forKey:@"lem.extras.reply18.enabled"];[D() setBool:NO forKey:@"lem.extras.reply16.enabled"];
  BOOL locked=chatHook("MSGThreadViewController");if(!locked)locked=chatHook("HCHKitChatScreen.HCHKitChatViewController");
- NSLog(@"[LEM Mod Beta32OpusNative] glass=%lu chat=%d",(unsigned long)hits,locked);
+ NSLog(@"[LEM Mod Beta33OggOpus] glass=%lu chat=%d",(unsigned long)hits,locked);
  });}
