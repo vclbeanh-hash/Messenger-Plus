@@ -585,7 +585,6 @@ static BOOL exactMethod(Method m,unsigned argc,char ret,const char *args){
  for(unsigned i=0;i<argc;i++){method_getArgumentType(m,i+2,type,sizeof(type));if(type[0]!=args[i])return NO;}
  return YES;
 }
-static NSUInteger v2Subscribe,v2Rows,v2Fetch,v2ManagerSend,v2TextSend,v2CompletionGetter,v2ListRows,v2SentTrigger;
 static NSMutableDictionary<NSString *,NSNumber *> *v2Counts;
 static void v2Count(NSString *name){
  if(!NSThread.isMainThread){dispatch_async(dispatch_get_main_queue(),^{v2Count(name);});return;}
@@ -691,6 +690,7 @@ static void replyAlert(UIViewController *vc,NSString *title,NSString *message){
  [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];return;
  }
  if(p.section==0&&p.row==2){
+ replyAlert(self,@"V2 đang kiểm chứng",@"Danh sách người nhận sẽ mở khi xác minh được nguồn sự kiện. Các lựa chọn đã lưu vẫn được giữ.");return;
  NSString *account=[D() stringForKey:RAccount];NSMutableArray *entries=[NSMutableArray new];
  id mailbox=replyMailbox(LEMInboxSource);BOOL verifiedMailbox=mailbox&&mailbox==replyVerifiedMailbox&&[account isEqual:replyVerifiedAccount];
  if(!verifiedMailbox){replyAlert(self,@"Chưa xác minh hộp thư",@"Mở một chat riêng, quay lại danh sách tin nhắn rồi vào Auto Reply. Không cần gửi tin để chọn danh sách.");return;}
@@ -709,7 +709,7 @@ static void replyAlert(UIViewController *vc,NSString *title,NSString *message){
  [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];return;
  }
  if(p.section==2&&p.row==0){
- NSMutableString *msg=[NSMutableString stringWithFormat:@"LEM Beta 21 • Auto Reply V2\\n%@\\nHook cài: %@\\nMailbox chat: %@\\n",LEMStatus,[replyObservedPaths componentsJoinedByString:@", "],replyVerifiedMailbox?@"Có":@"Không"];
+ NSMutableString *msg=[NSMutableString stringWithFormat:@"LEM Beta 21 • Auto Reply V2\\n%@\\nHook cài: %@\\nMailbox chat: %@\\n",LEMStatus,[replyObservedPaths componentsJoinedByString:@", "],replyVerifiedAccount?@"Đã nhận diện trong phiên":@"Chưa nhận diện"];
  for(NSString *k in @[@"thread subscribe",@"thread rows",@"visible inbox rows",@"message list result",@"manager send",@"manager send extended",@"completion getter",@"chat did-send trigger"])[msg appendFormat:@"%@: %lu\\n",k,(unsigned long)[v2Counts[k] unsignedIntegerValue]];
  [msg appendString:@"Chỉ số đếm sự kiện, không thu nội dung tin nhắn. Chưa tự gửi."];
  UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Trạng thái Auto Reply" message:msg preferredStyle:UIAlertControllerStyleAlert];[a addAction:[UIAlertAction actionWithTitle:@"Sao chép" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){UIPasteboard.generalPasteboard.string=msg;}]];[a addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];return;
@@ -777,7 +777,21 @@ static NSInteger chatLockState(UIViewController *vc){
  for(id value in locks){if([value isKindOfClass:NSString.class]&&[value hasPrefix:prefix]){scoped=YES;break;}}
  if(!scoped)return 0;
  }
- // An unresolved identity is not an unlocked chat. Wait for the verified key.
+ // A verified provisional thread has a client PK but no persisted threads-table key.
+ // Do not apply a lock to a new, empty optimistic thread. Never use this rule on an existing thread model.
+ id q=LEMGet(vc,@"threadQueryKey");
+ if(account&&[q isKindOfClass:NSClassFromString(@"LSThreadQueryKey")]&&
+ LEMBool(vc,@"isOptimisticThread",NO)&&LEMSignature(vc,NSSelectorFromString(@"threadModel"),0,'@',"")&&!LEMGet(vc,@"threadModel")){
+ int64_t persisted=LEMInt64(q,@"threadKeyOfThreadsTable",INT64_MIN);
+ int64_t client=LEMInt64(q,@"clientThreadPK",INT64_MIN);
+ int64_t controller=LEMInt64(vc,@"longPressManagerThreadKey",INT64_MIN);
+ NSInteger box=replyMailboxType(q);
+ if(persisted==0&&client>0&&controller!=INT64_MIN&&box>=0&&(controller==0||controller==client)){
+ NSString *candidate=[NSString stringWithFormat:@"%@:%ld:%lld",account,(long)box,(long long)client];
+ if(![locks containsObject:candidate]){note(@"lock: verified provisional empty thread");return 0;}
+ }
+ }
+ // An unresolved existing identity is not an unlocked chat. Wait for the verified key.
  }@catch(NSException *e){}
  return 1;
 }
