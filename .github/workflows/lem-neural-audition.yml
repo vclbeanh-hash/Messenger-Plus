@@ -19,9 +19,7 @@ jobs:
           python -m pip install 'sherpa-onnx==1.12.30' 'numpy<2' soundfile
           curl -fL --retry 2 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-vi_VN-vais1000-medium.tar.bz2 -o model.tar.bz2
           tar xjf model.tar.bz2
-          curl -fL --retry 2 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/lexicon-vi.txt -o lexicon-vi.txt
-          curl -fL --retry 2 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vietnamese-tn.tar.bz2 -o tn.tar.bz2
-          tar xjf tn.tar.bz2
+          test -d vits-piper-vi_VN-vais1000-medium/espeak-ng-data
       - name: Generate labeled synthetic Vietnamese speech
         run: |
           mkdir -p audition
@@ -36,9 +34,8 @@ jobs:
                   vits=so.OfflineTtsVitsModelConfig(
                       model=str(root/'vi_VN-vais1000-medium.onnx'),
                       tokens=str(root/'tokens.txt'),
-                      lexicon='lexicon-vi.txt'),
+                      data_dir=str(root/'espeak-ng-data')),
                   num_threads=2, provider='cpu'),
-              rule_fsts='vietnamese-tn/vietnamese_tn.fst',
               max_num_sentences=1)
           assert cfg.validate()
           tts=so.OfflineTts(cfg)
