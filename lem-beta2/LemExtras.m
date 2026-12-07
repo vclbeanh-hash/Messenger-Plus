@@ -936,11 +936,10 @@ static void installNativeVoice(void){
 
 #import <dlfcn.h>
 #include <whisper.h>
-typedef struct { float *mono; size_t frames; int sample_rate; } LEM35Audio;
 static AVAudioPlayer *lem35Player;
 static BOOL lem35Busy;
 static void lem35Notice(UIViewController *vc, NSString *msg){
- UIAlertController *a=[UIAlertController alertControllerWithTitle:@"VieNeu AI • Beta 35" message:msg preferredStyle:UIAlertControllerStyleAlert];
+ UIAlertController *a=[UIAlertController alertControllerWithTitle:@"ElevenLabs AI • Beta 35" message:msg preferredStyle:UIAlertControllerStyleAlert];
  [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
  [vc presentViewController:a animated:YES completion:nil];
 }
@@ -966,46 +965,75 @@ static void lem35Notice(UIViewController *vc, NSString *msg){
 }
 @end
 static LEM35PreviewDelegate *lem35Delegate;
+// Only stock female voices supplied by ElevenLabs; no voice cloning.
+static NSString *lem35ElevenKey;
+static NSString *lem35VoiceID;
+static NSString *lem35VoiceName;
+static NSURLSession *lem35Session(void){
+ NSURLSessionConfiguration *c=[NSURLSessionConfiguration ephemeralSessionConfiguration];
+ c.timeoutIntervalForRequest=45;c.timeoutIntervalForResource=90;c.URLCache=nil;c.HTTPCookieStorage=nil;
+ return [NSURLSession sessionWithConfiguration:c];
+}
+static void lem35Configure(UIViewController *vc){
+ UIAlertController *a=[UIAlertController alertControllerWithTitle:@"ElevenLabs • API Key" message:@"Nhập khóa riêng có quyền Text to Speech và Voices Read. Khóa chỉ giữ trong RAM đến khi thoát ứng dụng, không lưu vào IPA hay nhật ký." preferredStyle:UIAlertControllerStyleAlert];
+ [a addTextFieldWithConfigurationHandler:^(UITextField *f){f.secureTextEntry=YES;f.placeholder=@"xi-api-key";f.autocorrectionType=UITextAutocorrectionTypeNo;f.autocapitalizationType=UITextAutocapitalizationTypeNone;}];
+ [a addAction:[UIAlertAction actionWithTitle:@"Lưu trong phiên" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){lem35ElevenKey=[a.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];lem35VoiceID=nil;lem35VoiceName=nil;}]];
+ [a addAction:[UIAlertAction actionWithTitle:@"Xóa khóa" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){lem35ElevenKey=nil;lem35VoiceID=nil;lem35VoiceName=nil;}]];
+ [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+ [vc presentViewController:a animated:YES completion:nil];
+}
+static void lem35ChooseVoice(UIViewController *vc){
+ if(!lem35ElevenKey.length){lem35Configure(vc);return;}
+ if(lem35Busy)return;lem35Busy=YES;
+ NSMutableURLRequest *r=[NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://api.elevenlabs.io/v2/voices?page_size=100"]];
+ [r setValue:lem35ElevenKey forHTTPHeaderField:@"xi-api-key"];
+ NSURLSession *session=lem35Session();
+ [[session dataTaskWithRequest:r completionHandler:^(NSData *data,NSURLResponse *response,NSError *error){
+ NSInteger status=[(NSHTTPURLResponse *)response statusCode];
+ id json=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]:nil;
+ NSArray *voices=[json isKindOfClass:NSDictionary.class]&&[json[@"voices"] isKindOfClass:NSArray.class]?json[@"voices"]:@[];
+ NSMutableArray *allowed=[NSMutableArray array];
+ for(id v in voices){if(![v isKindOfClass:NSDictionary.class])continue;NSDictionary *labels=[v[@"labels"] isKindOfClass:NSDictionary.class]?v[@"labels"]:@{};
+ if([v[@"category"] isEqual:@"premade"]&&[labels[@"gender"] isEqual:@"female"]&&[v[@"name"] isKindOfClass:NSString.class]&&[v[@"voice_id"] isKindOfClass:NSString.class]) [allowed addObject:v];}
+ [session finishTasksAndInvalidate];
+ dispatch_async(dispatch_get_main_queue(),^{lem35Busy=NO;if(!vc.viewIfLoaded.window||vc.presentedViewController)return;
+ if(error||status!=200||!allowed.count){lem35Notice(vc,[NSString stringWithFormat:@"Không có giọng nữ mặc định khả dụng (HTTP %ld). Kiểm tra API Key và quyền Voices Read.",(long)status]);return;}
+ UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Chọn giọng nữ ElevenLabs" message:@"Giọng mặc định trong tài khoản. Chưa xác minh chất giọng vùng miền." preferredStyle:UIAlertControllerStyleAlert];
+ for(NSDictionary *v in allowed){[a addAction:[UIAlertAction actionWithTitle:v[@"name"] style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){lem35VoiceID=[v[@"voice_id"] copy];lem35VoiceName=[v[@"name"] copy];}]];}
+ [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];[vc presentViewController:a animated:YES completion:nil];
+ });
+ }] resume];
+}
 static void lem35Render(UIViewController *vc, NSInteger region, NSString *text){
  if(lem35Busy)return;
  if(!text.length||[text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>1200){lem35Notice(vc,@"Nhập nội dung từ 1 đến 1200 byte.");return;}
- lem35Busy=YES;
- dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
-  NSString *root=[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Frameworks/LEMNeural35"];
-  NSString *bridge=[root stringByAppendingPathComponent:@"liblem_neural35.dylib"];
-  NSString *g2p=[root stringByAppendingPathComponent:@"libsea_g2p_rs.dylib"];
-  NSFileManager *fm=NSFileManager.defaultManager;
-  BOOL hasBridge=[fm isReadableFileAtPath:bridge],hasG2P=[fm isReadableFileAtPath:g2p],hasModel=[fm isReadableFileAtPath:[root stringByAppendingPathComponent:@"vieneu-v3-turbo-q8_0.gguf"]];
-  dlerror();
-  void *h=hasBridge?dlopen(bridge.fileSystemRepresentation,RTLD_NOW|RTLD_LOCAL):NULL;
-  const char *loadError=h?NULL:dlerror();
-  NSString *reason=!hasBridge?@"Thiếu Frameworks/LEMNeural35/liblem_neural35.dylib":(loadError?[NSString stringWithUTF8String:loadError]:@"");
-  int (*synth)(const char *,const char *,int,const char *,LEM35Audio *)=h?dlsym(h,"lem_neural_synthesize"):NULL;
-  void (*releaseAudio)(LEM35Audio *)=h?dlsym(h,"lem_neural_free"):NULL;
-  if(h&&(!synth||!releaseAudio))reason=@"Bridge đã nạp nhưng thiếu symbol lem_neural_synthesize hoặc lem_neural_free.";
-  LEM35Audio audio={0}; int rc=!hasBridge?90:(!h?91:(!synth||!releaseAudio?92:99)); NSData *wav=nil;
-  if(synth&&releaseAudio){
-   rc=synth(root.fileSystemRepresentation,g2p.fileSystemRepresentation,(int)region,text.UTF8String,&audio);
-   if(!rc&&audio.mono&&audio.frames<=48000*60&&audio.sample_rate==48000){
-    uint32_t n=(uint32_t)audio.frames*2, riff=n+36, rate=48000, bytes=96000, fmt=16;
-    uint16_t pcm=1,ch=1,align=2,bits=16;
-    NSMutableData *d=[NSMutableData data];
-    [d appendBytes:"RIFF" length:4];[d appendBytes:&riff length:4];[d appendBytes:"WAVEfmt " length:8];[d appendBytes:&fmt length:4];[d appendBytes:&pcm length:2];[d appendBytes:&ch length:2];[d appendBytes:&rate length:4];[d appendBytes:&bytes length:4];[d appendBytes:&align length:2];[d appendBytes:&bits length:2];[d appendBytes:"data" length:4];[d appendBytes:&n length:4];
-    for(size_t i=0;i<audio.frames;i++){float v=audio.mono[i];if(v>1)v=1;if(v< -1)v=-1;int16_t sample=(int16_t)(v*32767);[d appendBytes:&sample length:2];}wav=[d copy];
-   }
-   releaseAudio(&audio);
-  }
-  dispatch_async(dispatch_get_main_queue(), ^{
-   lem35Busy=NO;
-   if(!wav){lem35Notice(vc,[NSString stringWithFormat:@"Mã %d\nBridge: %@ • G2P: %@ • Model: %@\n%@",rc,hasBridge?@"Có":@"Thiếu",hasG2P?@"Có":@"Thiếu",hasModel?@"Có":@"Thiếu",reason]);return;}
-   NSError *err=nil;lem35Player=[[AVAudioPlayer alloc] initWithData:wav error:&err];
-   if(!lem35Player){lem35Notice(vc,@"Không phát được bản nghe thử.");return;}
-   NSURL *url=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"LEM-AI-%@.wav",NSUUID.UUID.UUIDString]]];
-   if(![wav writeToURL:url atomically:YES]){lem35Notice(vc,@"Không lưu được audio AI.");return;}
-   LEM35PreviewDelegate *d=[LEM35PreviewDelegate new];d.owner=vc;d.url=url;lem35Delegate=d;lem35Player.delegate=d;
-   if(![lem35Player play])lem35Notice(vc,@"Không phát được bản nghe thử.");
-  });
+ if(!lem35ElevenKey.length||!lem35VoiceID.length){lem35Notice(vc,@"Vào menu ElevenLabs để nhập API Key và chọn giọng nữ trước.");return;}
+ NSString *voice=[lem35VoiceID copy];NSString *key=[lem35ElevenKey copy];
+ if([voice rangeOfCharacterFromSet:NSCharacterSet.alphanumericCharacterSet.invertedSet].location!=NSNotFound){lem35Notice(vc,@"Voice ID không hợp lệ.");return;}
+ UIAlertController *confirm=[UIAlertController alertControllerWithTitle:@"Tạo audio AI online?" message:@"Văn bản đã duyệt sẽ được gửi tới ElevenLabs qua Internet và có thể trừ credits. Bản ghi âm gốc không được tải lên." preferredStyle:UIAlertControllerStyleAlert];
+ [confirm addAction:[UIAlertAction actionWithTitle:@"Đồng ý tạo giọng AI" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
+ if(lem35Busy)return;lem35Busy=YES;
+ NSString *endpoint=[NSString stringWithFormat:@"https://api.elevenlabs.io/v1/text-to-speech/%@?output_format=mp3_44100_128",voice];
+ NSMutableURLRequest *req=[NSMutableURLRequest requestWithURL:[NSURL URLWithString:endpoint]];
+ req.HTTPMethod=@"POST";[req setValue:key forHTTPHeaderField:@"xi-api-key"];[req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];[req setValue:@"audio/mpeg" forHTTPHeaderField:@"Accept"];
+ req.HTTPBody=[NSJSONSerialization dataWithJSONObject:@{@"text":[@"Giọng AI. " stringByAppendingString:text],@"model_id":@"eleven_flash_v2_5",@"language_code":@"vi"} options:0 error:nil];
+ NSURLSession *session=lem35Session();
+ [[session dataTaskWithRequest:req completionHandler:^(NSData *audio,NSURLResponse *response,NSError *error){
+ NSInteger status=[(NSHTTPURLResponse *)response statusCode];[session finishTasksAndInvalidate];
+ dispatch_async(dispatch_get_main_queue(),^{
+ lem35Busy=NO;if(!vc.viewIfLoaded.window||vc.presentedViewController)return;
+ if(error||status!=200||!audio.length||audio.length>16000000){lem35Notice(vc,[NSString stringWithFormat:@"ElevenLabs lỗi HTTP %ld. Kiểm tra mạng, API Key và credits.",(long)status]);return;}
+ NSError *err=nil;lem35Player=[[AVAudioPlayer alloc] initWithData:audio error:&err];
+ if(!lem35Player||lem35Player.duration>120){lem35Notice(vc,@"Audio trả về không hợp lệ.");return;}
+ NSURL *url=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"LEM-AI-%@.mp3",NSUUID.UUID.UUIDString]]];
+ if(![audio writeToURL:url atomically:YES]){lem35Notice(vc,@"Không lưu được audio AI.");return;}
+ LEM35PreviewDelegate *d=[LEM35PreviewDelegate new];d.owner=vc;d.url=url;lem35Delegate=d;lem35Player.delegate=d;
+ if(![lem35Player play])lem35Notice(vc,@"Không phát được bản nghe thử.");
  });
+ }] resume];
+ }]];
+ [confirm addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+ dispatch_async(dispatch_get_main_queue(),^{if(vc.viewIfLoaded.window&&!vc.presentedViewController)[vc presentViewController:confirm animated:YES completion:nil];});
 }
 static BOOL lem35ASRBusy;
 static BOOL lem35Current(UIViewController *vc,NSURL *source,NSDictionary *fp){
@@ -1013,19 +1041,17 @@ static BOOL lem35Current(UIViewController *vc,NSURL *source,NSDictionary *fp){
 }
 static void lem35Review(UIViewController *vc,NSURL *source,NSDictionary *fp,NSString *transcript,NSString *note){
  if(!lem35Current(vc,source,fp)||vc.presentedViewController)return;
- UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Duyệt lời ghi âm • VieNeu" message:note preferredStyle:UIAlertControllerStyleAlert];
+ UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Duyệt lời ghi âm • ElevenLabs" message:note preferredStyle:UIAlertControllerStyleAlert];
  [a addTextFieldWithConfigurationHandler:^(UITextField *f){f.text=transcript?:@"";f.placeholder=@"Kiểm tra hoặc nhập lời tiếng Việt";}];
- NSArray *names=@[@"Bắc • Trúc Ly",@"Trung • Ngọc Trân",@"Nam • Mỹ Duyên"];
- for(NSInteger i=0;i<3;i++)[a addAction:[UIAlertAction actionWithTitle:names[i] style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
- if(lem35Current(vc,source,fp))lem35Render(vc,i,[a.textFields.firstObject.text copy]);
- }]];
+ [a addAction:[UIAlertAction actionWithTitle:lem35VoiceName?[NSString stringWithFormat:@"Tạo giọng %@",lem35VoiceName]:@"Tạo giọng AI" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){if(lem35Current(vc,source,fp))lem35Render(vc,0,[a.textFields.firstObject.text copy]);}]];
  [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
  [vc presentViewController:a animated:YES completion:nil];
 }
 // Decode the user's own stopped recording locally, then transcribe with a multilingual model.
 static NSString *lem35Whisper(NSURL *source,NSString *__strong *failure){
- NSString *model=[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Frameworks/LEMNeural35/ggml-base-q5_1.bin"];
- if(![NSFileManager.defaultManager isReadableFileAtPath:model]){*failure=@"Thiếu model ggml-base-q5_1.bin trong Frameworks/LEMNeural35.";return nil;}
+ NSString *model=[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Frameworks/LEMWhisper/ggml-base-q5_1.bin"];
+ if(![NSFileManager.defaultManager isReadableFileAtPath:model])model=[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Frameworks/LEMNeural35/ggml-base-q5_1.bin"];
+ if(![NSFileManager.defaultManager isReadableFileAtPath:model]){*failure=@"Thiếu model ggml-base-q5_1.bin trong Frameworks/LEMWhisper.";return nil;}
  NSError *err=nil;
  AVAudioFile *file=[[AVAudioFile alloc] initForReading:source commonFormat:AVAudioPCMFormatFloat32 interleaved:NO error:&err];
  AVAudioFormat *fmt=file.processingFormat;
@@ -1081,13 +1107,13 @@ static void lem35RecordingPreview(UIViewController *vc){
  }];
 }
 static void lem35Menu(UIViewController *vc){
- UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Giọng nữ AI VieNeu" message:@"Nhập nội dung để nghe thử giọng tổng hợp offline. Không tự gửi." preferredStyle:UIAlertControllerStyleAlert];
- [a addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=@"Nội dung tiếng Việt";}];
- NSArray *names=@[@"Bắc • Trúc Ly",@"Trung • Ngọc Trân",@"Nam • Mỹ Duyên"];
- for(NSInteger i=0;i<3;i++){[a addAction:[UIAlertAction actionWithTitle:names[i] style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){NSString *t=[a.textFields.firstObject.text copy];lem35Render(vc,i,t);}]];}
+ UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Giọng AI ElevenLabs" message:[NSString stringWithFormat:@"Whisper nhận dạng offline. Tạo giọng online. Giọng: %@.",lem35VoiceName?:@"Chưa chọn"] preferredStyle:UIAlertControllerStyleAlert];
+ [a addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=@"Nội dung nghe thử";}];
+ [a addAction:[UIAlertAction actionWithTitle:@"Nghe thử AI" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){lem35Render(vc,0,[a.textFields.firstObject.text copy]);}]];
+ [a addAction:[UIAlertAction actionWithTitle:@"Nhập API Key" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){dispatch_async(dispatch_get_main_queue(),^{lem35Configure(vc);});}]];
+ [a addAction:[UIAlertAction actionWithTitle:@"Chọn giọng nữ" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){dispatch_async(dispatch_get_main_queue(),^{lem35ChooseVoice(vc);});}]];
  [a addAction:[UIAlertAction actionWithTitle:([D() boolForKey:LEM35RecordMode]?@"Tắt AI trong ghi âm":@"Bật AI trong ghi âm") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[D() setBool:![D() boolForKey:LEM35RecordMode] forKey:LEM35RecordMode];}]];
- [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
- [vc presentViewController:a animated:YES completion:nil];
+ [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];[vc presentViewController:a animated:YES completion:nil];
 }
 
 @interface LEMModController : UITableViewController
@@ -1104,7 +1130,7 @@ static void lem35Menu(UIViewController *vc){
  if(p.section==0&&p.row==4){c.textLabel.text=@"Khôi phục mức Beta 10";c.imageView.image=[UIImage systemImageNamed:@"arrow.counterclockwise"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
  if(p.section==1&&p.row==3){c.textLabel.text=@"Ghost • hạn chế đã xem";c.detailTextLabel.text=ghostReady?@"Thử nghiệm · không bảo đảm ẩn mọi trạng thái":@"Chưa tương thích";c.imageView.image=[UIImage systemImageNamed:@"eye.slash"];UISwitch *sw=[UISwitch new];sw.on=[D() boolForKey:GH];sw.enabled=ghostReady;sw.tag=8;[sw addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];c.accessoryView=sw;c.selectionStyle=UITableViewCellSelectionStyleNone;return c;}
  if(p.section==1&&p.row==4){c.textLabel.text=@"Face ID từng chat";c.detailTextLabel.text=[NSString stringWithFormat:@"%lu khóa · giữ 2 ngón trong chat",(unsigned long)individualLocks().count];c.imageView.image=[UIImage systemImageNamed:@"faceid"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
- if(p.section==2&&p.row==5){c.textLabel.text=@"Giọng AI VieNeu Beta 35";c.detailTextLabel.text=@"Bắc · Trung · Nam · Nghe thử";c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
+ if(p.section==2&&p.row==5){c.textLabel.text=@"Giọng AI ElevenLabs Beta 35";c.detailTextLabel.text=@"Whisper offline · ElevenLabs online";c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
  if(p.section==2&&p.row==2){c.textLabel.text=@"Gửi thử voice đã chỉnh";c.detailTextLabel.text=nvStyleNames()[nvStyle()];c.imageView.image=[UIImage systemImageNamed:@"waveform"];UISwitch *sw=[UISwitch new];sw.on=[D() boolForKey:NV];sw.enabled=nvPlayReady&&nvSendReady;sw.tag=26;[sw addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];c.accessoryView=sw;c.selectionStyle=UITableViewCellSelectionStyleNone;return c;}
  if(p.section==2&&p.row==4){c.textLabel.text=@"Kiểu giọng";c.detailTextLabel.text=nvStyleNames()[nvStyle()];c.imageView.image=[UIImage systemImageNamed:@"slider.horizontal.3"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
  if(p.section==2&&p.row==3){c.textLabel.text=@"Sao chép log voice";c.detailTextLabel.text=nvAssetState;c.imageView.image=[UIImage systemImageNamed:@"info.circle"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
