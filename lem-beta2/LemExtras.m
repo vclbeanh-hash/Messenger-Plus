@@ -447,6 +447,16 @@ static NSString *individualIdentity(UIViewController *vc){
  NSString *controller=numericGetter(vc,@"longPressManagerThreadKey");
  if(!LEMBool(vc,@"isOptimisticThread",YES)&&modelKey&&[modelKey isEqual:controller]&&lockMailboxType(model)==box)key=modelKey;
  }
+ if(!key&&!LEMBool(vc,@"isOptimisticThread",YES)){
+ // Require two independent persisted signals; do not use a client PK or a display name.
+ NSString *controller=numericGetter(vc,@"longPressManagerThreadKey");
+ NSString *queryKey=numericGetter(query,@"threadKey");
+ NSString *client=numericGetter(query,@"clientThreadPK");
+ if(controller&&[controller isEqual:queryKey]&&(!client||![client isEqual:controller])){
+ id model=LEMGet(vc,@"threadModel");
+ if([model isKindOfClass:NSClassFromString(@"MBQThreadModelModel")]&&[numericGetter(model,@"threadKey") isEqual:controller]&&lockMailboxType(model)==box)key=controller;
+ }
+ }
  if(!key)return nil;
  [activeGlass addObject:@"lock:verifiedThreadKey"];
  return [NSString stringWithFormat:@"%@:%ld:%@",account,(long)box,key];
@@ -479,6 +489,11 @@ static NSInteger chatLockState(UIViewController *vc){
  }
  if(account&&[q isKindOfClass:NSClassFromString(@"LSThreadQueryKey")]){
  NSInteger box=lockMailboxType(q);
+ if(box>=0){
+ NSString *scope=[NSString stringWithFormat:@"%@:%ld:",account,(long)box];BOOL mailboxHasLock=NO;
+ for(id value in locks)if([value isKindOfClass:NSString.class]&&[value hasPrefix:scope]){mailboxHasLock=YES;break;}
+ if(!mailboxHasLock)return lockDecision(0,@"Hộp thư không có khóa riêng");
+ }
  int64_t persisted=LEMInt64(q,@"threadKeyOfThreadsTable",INT64_MIN);
  int64_t client=LEMInt64(q,@"clientThreadPK",INT64_MIN);
  id model=LEMGet(vc,@"threadModel");
@@ -1116,12 +1131,47 @@ static void lem35Menu(UIViewController *vc){
  [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];[vc presentViewController:a animated:YES completion:nil];
 }
 
+
+// Hide only the Instant photo tab, never the general camera or media composer.
+static NSString *const LEMHideInstant=@"lem.extras.hideInstant";
+static char kInstantHidden;
+static BOOL lemInstantTab(UIView *v){
+ NSString *identifier=v.accessibilityIdentifier.lowercaseString;
+ NSString *label=[v.accessibilityLabel stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
+ return [@[@"tabbar-instant",@"tabbar-instants",@"tabbar-instant-camera",@"tabbar-instant-photo",@"tabbar-instant-photos"] containsObject:identifier?:@""]||
+ ([identifier hasPrefix:@"tabbar-"]&&[@[@"tức thì",@"ảnh tức thì",@"instant",@"instants",@"instant photos"] containsObject:label?:@""]);
+}
+static void lemHideInstantLayout(UIView *bar){
+ NSMutableArray<UIView *> *visible=[NSMutableArray new];UIView *selected=nil,*pill=nil;NSUInteger hidden=0;
+ for(UIView *sub in bar.subviews){
+ NSString *identifier=sub.accessibilityIdentifier;
+ if(![identifier hasPrefix:@"tabbar-"]){if(sub.bounds.size.width>0&&sub.bounds.size.width<bar.bounds.size.width*.6&&!CGSizeEqualToSize(sub.bounds.size,bar.bounds.size))pill=sub;continue;}
+ if(identifier.length<96&&surfaceLog.count<100)[surfaceLog addObject:[@"tab: " stringByAppendingString:identifier]];
+ if(lemInstantTab(sub)){
+ if([D() boolForKey:LEMHideInstant]){sub.hidden=YES;sub.userInteractionEnabled=NO;objc_setAssociatedObject(sub,&kInstantHidden,@YES,1);hidden++;if(surfaceLog.count<100)[surfaceLog addObject:@"Instant: hidden"];continue;}
+ if(objc_getAssociatedObject(sub,&kInstantHidden)){sub.hidden=NO;sub.userInteractionEnabled=YES;objc_setAssociatedObject(sub,&kInstantHidden,nil,1);}
+ }
+ if(!sub.hidden){[visible addObject:sub];if([sub isKindOfClass:UIControl.class]&&((UIControl *)sub).selected)selected=sub;}
+ }
+ if(!hidden||!visible.count)return;
+ [visible sortUsingComparator:^NSComparisonResult(UIView *a,UIView *b){return a.frame.origin.x<b.frame.origin.x?NSOrderedAscending:(a.frame.origin.x>b.frame.origin.x?NSOrderedDescending:NSOrderedSame);}];
+ CGFloat width=bar.bounds.size.width;
+ for(NSUInteger i=0;i<visible.count;i++){UIView *button=visible[i];CGRect f=button.frame;f.origin.x=width*(i+.5)/visible.count-f.size.width/2;button.frame=f;}
+ if(pill&&selected){CGPoint center=pill.center;center.x=selected.center.x;pill.center=center;}
+}
+static void installInstantTab(void){
+ Class c=objc_getClass("_TtC15MDSModernTabBar15MDSModernTabBar");SEL sel=@selector(layoutSubviews);Method m=c?class_getInstanceMethod(c,sel):NULL;
+ if(!exactMethod(m,0,'v',""))return;
+ IMP old=method_getImplementation(m);
+ if(installIMP(c,sel,imp_implementationWithBlock(^(UIView *bar){((void(*)(id,SEL))old)(bar,sel);lemHideInstantLayout(bar);}),m))[installedGlass addObject:@"instant:tabbar"];
+}
+
 @interface LEMModController : UITableViewController
 @end
 @implementation LEMModController
 - (void)viewDidLoad{[super viewDidLoad];self.title=@"LEM Mod";self.tableView.allowsSelection=YES;self.tableView.backgroundColor=UIColor.systemGroupedBackgroundColor;}
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView{return 4;}
-- (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s{return s==0?6:s==1?5:s==2?6:2;}
+- (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s{return s==0?6:s==1?5:s==2?7:2;}
 - (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s{return s==0?@"GIAO DIỆN":s==1?@"BẢO MẬT":s==2?@"CÔNG CỤ CHAT":@"CHẨN ĐOÁN";}
 - (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s{return s==0?@"Nền Beta 10. Chỉ áp kính trong cuộc chat, không chỉnh tìm kiếm. Mức trong suốt giảm nền gốc, không đổi màu chủ đề.":s==1?@"Giữ hai ngón trên màn hình chat để bật/tắt khóa riêng khi xác minh được ID. Ghost chỉ hạn chế một đường gửi trạng thái đã đọc.":s==2?@"Thử xuất và gửi Opus qua đường voice gốc. Chưa xác minh đầu nhận.":@"Chỉ ghi tên lớp giao diện, không ghi nội dung tin nhắn.";}
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)p{
@@ -1130,6 +1180,7 @@ static void lem35Menu(UIViewController *vc){
  if(p.section==0&&p.row==4){c.textLabel.text=@"Khôi phục mức Beta 10";c.imageView.image=[UIImage systemImageNamed:@"arrow.counterclockwise"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
  if(p.section==1&&p.row==3){c.textLabel.text=@"Ghost • hạn chế đã xem";c.detailTextLabel.text=ghostReady?@"Thử nghiệm · không bảo đảm ẩn mọi trạng thái":@"Chưa tương thích";c.imageView.image=[UIImage systemImageNamed:@"eye.slash"];UISwitch *sw=[UISwitch new];sw.on=[D() boolForKey:GH];sw.enabled=ghostReady;sw.tag=8;[sw addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];c.accessoryView=sw;c.selectionStyle=UITableViewCellSelectionStyleNone;return c;}
  if(p.section==1&&p.row==4){c.textLabel.text=@"Face ID từng chat";c.detailTextLabel.text=[NSString stringWithFormat:@"%lu khóa · giữ 2 ngón trong chat",(unsigned long)individualLocks().count];c.imageView.image=[UIImage systemImageNamed:@"faceid"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
+ if(p.section==2&&p.row==6){c.textLabel.text=@"Ẩn ảnh tức thì";c.detailTextLabel.text=@"Chỉ tab Instant · mở lại Messenger";UISwitch *sw=[UISwitch new];sw.on=[D() boolForKey:LEMHideInstant];sw.tag=35;[sw addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];c.accessoryView=sw;c.selectionStyle=UITableViewCellSelectionStyleNone;return c;}
  if(p.section==2&&p.row==5){c.textLabel.text=@"Giọng AI ElevenLabs Beta 35";c.detailTextLabel.text=@"Whisper offline · ElevenLabs online";c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
  if(p.section==2&&p.row==2){c.textLabel.text=@"Gửi thử voice đã chỉnh";c.detailTextLabel.text=nvStyleNames()[nvStyle()];c.imageView.image=[UIImage systemImageNamed:@"waveform"];UISwitch *sw=[UISwitch new];sw.on=[D() boolForKey:NV];sw.enabled=nvPlayReady&&nvSendReady;sw.tag=26;[sw addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];c.accessoryView=sw;c.selectionStyle=UITableViewCellSelectionStyleNone;return c;}
  if(p.section==2&&p.row==4){c.textLabel.text=@"Kiểu giọng";c.detailTextLabel.text=nvStyleNames()[nvStyle()];c.imageView.image=[UIImage systemImageNamed:@"slider.horizontal.3"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
@@ -1168,6 +1219,7 @@ static void lem35Menu(UIViewController *vc){
  UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Đã sao chép" message:@"Gửi nội dung chẩn đoán cho em sau khi mở màn hình chat." preferredStyle:UIAlertControllerStyleAlert];[a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];
 }
 - (void)change:(UISwitch *)sw{
+ if(sw.tag==35){[D() setBool:sw.on forKey:LEMHideInstant];return;}
  if(sw.tag==26){[D() setBool:sw.on forKey:NV];return;}
  if(sw.tag==8){[D() setBool:sw.on forKey:GH];return;}
  if(sw.tag==7){[D() setBool:sw.on forKey:PY];return;}
@@ -1275,29 +1327,41 @@ static BOOL chatHook(const char *name){
  Class c=objc_getClass(name);if(!c||![c isSubclassOfClass:UIViewController.class])return NO;
  class_addMethod(c,@selector(lemRetryFaceID:),(IMP)retry,"v@:@");class_addMethod(c,NSSelectorFromString(@"lemIndividualLock:"),(IMP)changeIndividual,"v@:@");
  class_addMethod(c,NSSelectorFromString(@"lemQuickTap:"),(IMP)quickTap,"v@:@");class_addMethod(c,NSSelectorFromString(@"lemQuickDismiss:"),(IMP)quickDismiss,"v@:@");
- SEL disappear=@selector(viewWillDisappear:);Method dm=class_getInstanceMethod(c,disappear);if(dm){IMP old=method_getImplementation(dm);installIMP(c,disappear,imp_implementationWithBlock(^(UIViewController *vc,BOOL animated){lockResetVisit(vc);((void(*)(id,SEL,BOOL))old)(vc,disappear,animated);}),dm);}
+ SEL disappear=@selector(viewWillDisappear:);Method dm=class_getInstanceMethod(c,disappear);if(dm){IMP old=method_getImplementation(dm);installIMP(c,disappear,imp_implementationWithBlock(^(UIViewController *vc,BOOL animated){
+ BOOL leaving=vc.isMovingFromParentViewController||vc.isBeingDismissed||vc.navigationController.isBeingDismissed||(vc.navigationController&&vc.navigationController.topViewController!=vc);
+ if(leaving)lockResetVisit(vc);
+ ((void(*)(id,SEL,BOOL))old)(vc,disappear,animated);
+ }),dm);}
  SEL setThread=NSSelectorFromString(@"_setThreadWithQueryKey:dataSource:");Method qm=class_getInstanceMethod(c,setThread);
  if(exactMethod(qm,2,'v',"@@")){
  IMP old=method_getImplementation(qm);
  installIMP(c,setThread,imp_implementationWithBlock(^(UIViewController *vc,id key,id source){
- lockResetVisit(vc);((void(*)(id,SEL,id,id))old)(vc,setThread,key,source);
+ NSString *before=[individualIdentity(vc) copy];id prior=LEMGet(vc,@"threadQueryKey");
+ ((void(*)(id,SEL,id,id))old)(vc,setThread,key,source);
+ NSString *after=individualIdentity(vc);id current=LEMGet(vc,@"threadQueryKey");
+ BOOL same=before&&after&&[before isEqual:after];
+ if(!same&&(before||after||prior!=current))lockResetVisit(vc);
+ if(!objc_getAssociatedObject(vc,&kLockVisit))lockResetVisit(vc);
  if(vc.viewIfLoaded.window){cover(vc);auth(vc);lockRefreshPending(vc,objc_getAssociatedObject(vc,&kLockVisit),32);}
  }),qm);
  }
  SEL before=@selector(viewWillAppear:),after=@selector(viewDidAppear:);
  Method m=class_getInstanceMethod(c,before),n=class_getInstanceMethod(c,after);if(!m||!n)return NO;
  IMP prev=method_getImplementation(m),next=method_getImplementation(n);
- installIMP(c,before,imp_implementationWithBlock(^(UIViewController *vc,BOOL animated){lockResetVisit(vc);((void(*)(id,SEL,BOOL))prev)(vc,before,animated);cover(vc);}),m);
+ installIMP(c,before,imp_implementationWithBlock(^(UIViewController *vc,BOOL animated){
+ if(!objc_getAssociatedObject(vc,&kLockVisit)||vc.isMovingToParentViewController)lockResetVisit(vc);
+ ((void(*)(id,SEL,BOOL))prev)(vc,before,animated);cover(vc);}),m);
  return installIMP(c,after,imp_implementationWithBlock(^(UIViewController *vc,BOOL animated){((void(*)(id,SEL,BOOL))next)(vc,after,animated);diagnoseChat(vc);attachChatTools(vc);attachIndividual(vc);cover(vc);auth(vc);lockRefreshPending(vc,objc_getAssociatedObject(vc,&kLockVisit),32);}),n);
 }
 __attribute__((constructor)) static void install(void){dispatch_async(dispatch_get_main_queue(), ^{
  [D() removeObjectForKey:@"lem.extras.bubble"];
  if(![D() boolForKey:@"lem.lock23.modeMigrated"]){[D() setBool:NO forKey:L];[D() setBool:YES forKey:@"lem.lock23.modeMigrated"];}
  menuHook();
- [D() registerDefaults:@{BG:@YES,IN:@88,BI:@44,HP:@NO,PR:@NO,SP:@NO,QP:@NO,PY:@NO,GH:@NO,PL:@[],TM:@[@"Anh đang bận, lát anh trả lời nhé.",@"Cảm ơn em nhé."]}];installExtras();activeGlass=[NSMutableSet new];installedGlass=[NSMutableArray new];clearedViews=[NSHashTable weakObjectsHashTable];touchedLayers=[NSHashTable weakObjectsHashTable];glassViews=[NSHashTable weakObjectsHashTable];surfaceViews=[NSHashTable weakObjectsHashTable];clippedBackgrounds=[NSHashTable weakObjectsHashTable];surfaceLog=[NSMutableOrderedSet new];
+ [D() registerDefaults:@{BG:@YES,IN:@88,BI:@44,HP:@NO,PR:@NO,SP:@NO,QP:@NO,PY:@NO,GH:@NO,PL:@[],LEMHideInstant:@YES,TM:@[@"Anh đang bận, lát anh trả lời nhé.",@"Cảm ơn em nhé."]}];installExtras();activeGlass=[NSMutableSet new];installedGlass=[NSMutableArray new];clearedViews=[NSHashTable weakObjectsHashTable];touchedLayers=[NSHashTable weakObjectsHashTable];glassViews=[NSHashTable weakObjectsHashTable];surfaceViews=[NSHashTable weakObjectsHashTable];clippedBackgrounds=[NSHashTable weakObjectsHashTable];surfaceLog=[NSMutableOrderedSet new];
  const char *targets[]={"LSComposerTextViewStackView","MSGThreadComposerBarPillView","HCHKitMessagesViews.HCHKitComposerTextView","_TtC19HCHKitMessagesViews22HCHKitComposerTextView","MSGMessageBubbleView","HCHKitUIFoundation.HCHKitUserBubbleGradientView","_TtC18HCHKitUIFoundation28HCHKitUserBubbleGradientView","HCHKitUIFoundation.HCHKitBubbleView","_TtC18HCHKitUIFoundation16HCHKitBubbleView"};
  NSMutableSet *seen=[NSMutableSet new];NSUInteger hits=0;for(NSUInteger i=0;i<sizeof(targets)/sizeof(targets[0]);i++){Class c=objc_getClass(targets[i]);if(!c)continue;NSString *name=NSStringFromClass(c);if([seen containsObject:name])continue;[seen addObject:name];if(viewHook(targets[i])){hits++;[installedGlass addObject:name];}}
- installPymk();installGhost();installNativeVoice();[D() setBool:NO forKey:@"lem.extras.reply18.enabled"];[D() setBool:NO forKey:@"lem.extras.reply16.enabled"];
+ installInstantTab();installPymk();installGhost();installNativeVoice();[D() setBool:NO forKey:@"lem.extras.reply18.enabled"];[D() setBool:NO forKey:@"lem.extras.reply16.enabled"];
+ if(![D() boolForKey:@"lem.lock35.individualOnlyMigration"]){[D() setBool:NO forKey:L];[D() setBool:YES forKey:@"lem.lock35.individualOnlyMigration"];}
  BOOL locked=chatHook("MSGThreadViewController");if(!locked)locked=chatHook("HCHKitChatScreen.HCHKitChatViewController");
  NSLog(@"[LEM Mod Beta34WORLDVoice] glass=%lu chat=%d",(unsigned long)hits,locked);
  });}
