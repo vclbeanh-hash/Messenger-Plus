@@ -51,15 +51,23 @@ jobs:
           done
           cp /tmp/world/LICENSE.txt out/WORLD-LICENSE.txt
           cp /tmp/opus-1.5.2/COPYING out/OPUS-LICENSE.txt
+      - name: Build Whisper 1.7.6 for iOS (CPU only)
+        run: |
+          git clone --depth 1 --branch v1.7.6 https://github.com/ggml-org/whisper.cpp.git /tmp/whisper
+          cmake -S /tmp/whisper -B /tmp/whisper-ios -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.1 -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_EXAMPLES=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DGGML_METAL=OFF -DGGML_OPENMP=OFF -DGGML_NATIVE=OFF -DGGML_BLAS=OFF -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO
+          cmake --build /tmp/whisper-ios --config Release --parallel 4
+          mkdir -p out
+          cp /tmp/whisper/LICENSE out/WHISPER-LICENSE.txt
+          test -f /tmp/whisper-ios/src/libwhisper.a
       - name: Compile iOS arm64 dylib
         run: |
           mkdir -p out
           SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
-          xcrun --sdk iphoneos clang -target arm64-apple-ios15.1 -isysroot "$SDK" -fobjc-arc -fblocks -Os -dynamiclib -framework AVFoundation -framework UIKit -framework Foundation -framework LocalAuthentication -framework CoreGraphics -framework QuartzCore -Wl,-install_name,@rpath/LemExtras.dylib -I/tmp/opus-1.5.2/include lem-beta2/LemExtras.m /tmp/opus-ios/libopus.a /tmp/world-objects/*.o -lc++ -o out/LemExtras.dylib
+          xcrun --sdk iphoneos clang -target arm64-apple-ios15.1 -isysroot "$SDK" -fobjc-arc -fblocks -Os -dynamiclib -framework AVFoundation -framework UIKit -framework Foundation -framework LocalAuthentication -framework CoreGraphics -framework QuartzCore -Wl,-install_name,@rpath/LemExtras.dylib -I/tmp/opus-1.5.2/include -I/tmp/whisper/include -I/tmp/whisper/ggml/include lem-beta2/LemExtras.m /tmp/opus-ios/libopus.a /tmp/world-objects/*.o /tmp/whisper-ios/src/libwhisper.a $(find /tmp/whisper-ios/ggml -name 'libggml*.a') -framework Accelerate -lc++ -o out/LemExtras.dylib
           xcrun vtool -show-build out/LemExtras.dylib
           otool -L out/LemExtras.dylib
       - uses: actions/upload-artifact@v4
         with:
-          name: LemExtras-Beta35-Recording
+          name: LemExtras-Beta35-Whisper
           path: out/
           if-no-files-found: error

@@ -935,7 +935,7 @@ static void installNativeVoice(void){
 
 
 #import <dlfcn.h>
-#import <Speech/Speech.h>
+#include <whisper.h>
 typedef struct { float *mono; size_t frames; int sample_rate; } LEM35Audio;
 static AVAudioPlayer *lem35Player;
 static BOOL lem35Busy;
@@ -1008,8 +1008,6 @@ static void lem35Render(UIViewController *vc, NSInteger region, NSString *text){
  });
 }
 static BOOL lem35ASRBusy;
-static SFSpeechRecognitionTask *lem35Task;
-static SFSpeechRecognizer *lem35Recognizer;
 static BOOL lem35Current(UIViewController *vc,NSURL *source,NSDictionary *fp){
  return vc.viewIfLoaded.window&&nvStopped(vc)&&[nvOwnRecordingURL(vc) isEqual:source]&&[nvFingerprint(source) isEqual:fp];
 }
@@ -1024,51 +1022,61 @@ static void lem35Review(UIViewController *vc,NSURL *source,NSDictionary *fp,NSSt
  [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
  [vc presentViewController:a animated:YES completion:nil];
 }
-static void lem35StartRecognition(UIViewController *vc,NSURL *source,NSDictionary *fp,Class requestClass,BOOL offline){
- if(!lem35Current(vc,source,fp)||![D() boolForKey:LEM35RecordMode]){lem35ASRBusy=NO;lem35Recognizer=nil;return;}
- if(!lem35Recognizer.available){lem35ASRBusy=NO;lem35Recognizer=nil;lem35Review(vc,source,fp,nil,@"Dịch vụ nhận dạng tiếng Việt hiện không khả dụng. Kiểm tra mạng và quyền Siri.");return;}
- SFSpeechURLRecognitionRequest *req=[[requestClass alloc] initWithURL:source];req.requiresOnDeviceRecognition=offline;req.shouldReportPartialResults=YES;
- __block BOOL done=NO;
- __block NSString *latest=nil;
- void (^finish)(NSString *,NSString *)=^(NSString *t,NSString *note){
- if(done)return;done=YES;[lem35Task cancel];lem35Task=nil;lem35Recognizer=nil;lem35ASRBusy=NO;
- if([D() boolForKey:LEM35RecordMode])lem35Review(vc,source,fp,t,note);
- };
- lem35Task=[lem35Recognizer recognitionTaskWithRequest:req resultHandler:^(SFSpeechRecognitionResult *result,NSError *error){
- NSString *t=[result.bestTranscription.formattedString copy];BOOL final=result.isFinal;
- dispatch_async(dispatch_get_main_queue(),^{
- if(done)return;
- if(t.length)latest=t;
- if(final||error)finish(latest,latest.length?@"Kiểm tra lời nhận dạng, rồi chọn giọng.":(error?[NSString stringWithFormat:@"Nhận dạng lỗi (%@ %ld). Nhập lời thủ công.",error.domain,(long)error.code]:@"Không tìm thấy lời nói."));
- });
- }];
- dispatch_after(dispatch_time(DISPATCH_TIME_NOW,45*NSEC_PER_SEC),dispatch_get_main_queue(),^{finish(latest,latest.length?@"Kết quả chưa hoàn chỉnh. Kiểm tra lời trước khi chọn giọng.":@"Nhận dạng quá thời gian.");});
+// Decode the user's own stopped recording locally, then transcribe with a multilingual model.
+static NSString *lem35Whisper(NSURL *source,NSString *__strong *failure){
+ NSString *model=[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Frameworks/LEMNeural35/ggml-base-q5_1.bin"];
+ if(![NSFileManager.defaultManager isReadableFileAtPath:model]){*failure=@"Thiếu model ggml-base-q5_1.bin trong Frameworks/LEMNeural35.";return nil;}
+ NSError *err=nil;
+ AVAudioFile *file=[[AVAudioFile alloc] initForReading:source commonFormat:AVAudioPCMFormatFloat32 interleaved:NO error:&err];
+ AVAudioFormat *fmt=file.processingFormat;
+ if(!file||!fmt||fmt.sampleRate<8000||fmt.sampleRate>96000||fmt.channelCount<1||fmt.channelCount>2||file.length<=0||file.length/fmt.sampleRate>60){*failure=@"Không đọc được bản ghi hoặc dài quá 60 giây.";return nil;}
+ AVAudioPCMBuffer *pcm=[[AVAudioPCMBuffer alloc] initWithPCMFormat:fmt frameCapacity:(AVAudioFrameCount)file.length];
+ if(!pcm||![file readIntoBuffer:pcm error:&err]||!pcm.floatChannelData||!pcm.frameLength){*failure=@"Giải mã âm thanh thất bại.";return nil;}
+ // Mix channels and resample to 16 kHz mono using AVAudioConverter (anti-aliasing).
+ AVAudioFormat *monoFmt=[[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32 sampleRate:fmt.sampleRate channels:1 interleaved:NO];
+ AVAudioPCMBuffer *mono=[[AVAudioPCMBuffer alloc] initWithPCMFormat:monoFmt frameCapacity:pcm.frameLength];
+ if(!mono||!mono.floatChannelData){*failure=@"Thiếu bộ nhớ PCM.";return nil;}
+ mono.frameLength=pcm.frameLength;
+ for(AVAudioFrameCount i=0;i<pcm.frameLength;i++){float x=0;for(AVAudioChannelCount c=0;c<fmt.channelCount;c++)x+=pcm.floatChannelData[c][i];mono.floatChannelData[0][i]=isfinite(x)?fmaxf(-1,fminf(1,x/fmt.channelCount)):0;}
+ AVAudioFormat *outFmt=[[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32 sampleRate:16000 channels:1 interleaved:NO];
+ AVAudioPCMBuffer *out=[[AVAudioPCMBuffer alloc] initWithPCMFormat:outFmt frameCapacity:(AVAudioFrameCount)ceil(mono.frameLength*16000.0/fmt.sampleRate)+1024];
+ AVAudioConverter *conv=[[AVAudioConverter alloc] initFromFormat:monoFmt toFormat:outFmt];
+ if(!conv||!out){*failure=@"Không tạo được bộ chuyển mẫu.";return nil;}
+ __block BOOL fed=NO;
+ AVAudioConverterOutputStatus status=[conv convertToBuffer:out error:&err withInputFromBlock:^AVAudioBuffer *(AVAudioPacketCount n,AVAudioConverterInputStatus *st){if(fed){*st=AVAudioConverterInputStatus_EndOfStream;return nil;}fed=YES;*st=AVAudioConverterInputStatus_HaveData;return mono;}];
+ if(status==AVAudioConverterOutputStatus_Error||!out.floatChannelData||out.frameLength<3200){*failure=@"Không chuyển được âm thanh 16 kHz hoặc bản ghi quá ngắn.";return nil;}
+ struct whisper_context_params cp=whisper_context_default_params();cp.use_gpu=false;
+ struct whisper_context *ctx=whisper_init_from_file_with_params(model.fileSystemRepresentation,cp);
+ if(!ctx){*failure=@"Không nạp được model Whisper.";return nil;}
+ NSMutableString *result=[NSMutableString string];
+ struct whisper_full_params p=whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+ p.language="vi";p.translate=false;p.n_threads=4;p.no_context=true;p.print_progress=false;p.print_realtime=false;p.print_timestamps=false;p.print_special=false;
+ int rc=whisper_full(ctx,p,out.floatChannelData[0],(int)out.frameLength);
+ if(rc==0){for(int i=0;i<whisper_full_n_segments(ctx);i++){const char *t=whisper_full_get_segment_text(ctx,i);if(t){NSString *v=[NSString stringWithUTF8String:t];if(v)[result appendString:v];}}}
+ whisper_free(ctx);
+ if(rc){*failure=[NSString stringWithFormat:@"Whisper lỗi %d.",rc];return nil;}
+ NSString *trim=[result stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+ if(!trim.length)*failure=@"Whisper không tìm thấy lời nói.";
+ return trim.length?trim:nil;
 }
 static void lem35RecordingPreview(UIViewController *vc){
  if(!NSThread.isMainThread||!vc.viewIfLoaded.window||vc.presentedViewController||lem35Busy||lem35ASRBusy)return;
  NSURL *source=nvOwnRecordingURL(vc);NSDictionary *fp=nvFingerprint(source);
  if(!source||!fp||!nvStopped(vc)){nvAlert(vc,@"Voice AI",@"Dừng ghi âm trước khi chọn giọng.");return;}
- if(![NSBundle.mainBundle objectForInfoDictionaryKey:@"NSSpeechRecognitionUsageDescription"]){
- lem35Review(vc,source,fp,nil,@"IPA chưa khai báo quyền nhận dạng. Nhập lời thủ công.");return;
- }
- void *speech=dlopen("/System/Library/Frameworks/Speech.framework/Speech",RTLD_LAZY|RTLD_LOCAL);
- Class recognizerClass=speech?NSClassFromString(@"SFSpeechRecognizer"):Nil;
- Class requestClass=speech?NSClassFromString(@"SFSpeechURLRecognitionRequest"):Nil;
- if(!recognizerClass||!requestClass){lem35Review(vc,source,fp,nil,@"Speech framework không khả dụng. Nhập lời thủ công.");return;}
  lem35ASRBusy=YES;
- [(id)recognizerClass requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus status){
+ UIAlertController *progress=[UIAlertController alertControllerWithTitle:@"Whisper Offline" message:@"Đang nhận dạng tiếng Việt trên iPhone…" preferredStyle:UIAlertControllerStyleAlert];
+ __block BOOL cancelled=NO;
+ [progress addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a){cancelled=YES;}]];
+ [vc presentViewController:progress animated:YES completion:^{
+ dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+ NSString *failure=nil;NSString *t=nil;
+ @autoreleasepool{@try{t=lem35Whisper(source,&failure);}@catch(NSException *ex){failure=@"Không xử lý được bản ghi.";}}
  dispatch_async(dispatch_get_main_queue(),^{
- if(!lem35Current(vc,source,fp)){lem35ASRBusy=NO;return;}
- if(status!=SFSpeechRecognizerAuthorizationStatusAuthorized){lem35ASRBusy=NO;lem35Review(vc,source,fp,nil,@"Chưa cấp quyền nhận dạng. Nhập lời thủ công.");return;}
- lem35Recognizer=[[recognizerClass alloc] initWithLocale:[[NSLocale alloc] initWithLocaleIdentifier:@"vi-VN"]];
- if(!lem35Recognizer){lem35ASRBusy=NO;lem35Review(vc,source,fp,nil,@"Không có bộ nhận dạng vi-VN.");return;}
- if(lem35Recognizer.supportsOnDeviceRecognition&&lem35Recognizer.available){lem35StartRecognition(vc,source,fp,requestClass,YES);return;}
- if(vc.presentedViewController||!lem35Current(vc,source,fp)){lem35ASRBusy=NO;lem35Recognizer=nil;return;}
- UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Tự nhận dạng tiếng Việt" message:@"Nhận dạng offline không khả dụng. Nếu đồng ý, bản ghi này có thể được gửi tới dịch vụ nhận dạng của Apple qua Internet. VieNeu vẫn tạo giọng trên máy. Không tự gửi tin nhắn." preferredStyle:UIAlertControllerStyleAlert];
- [a addAction:[UIAlertAction actionWithTitle:@"Đồng ý nhận dạng qua Apple" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){lem35StartRecognition(vc,source,fp,requestClass,NO);}]];
- [a addAction:[UIAlertAction actionWithTitle:@"Nhập thủ công" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){lem35ASRBusy=NO;lem35Recognizer=nil;dispatch_async(dispatch_get_main_queue(),^{lem35Review(vc,source,fp,nil,@"Nhập lời rồi chọn giọng.");});}]];
- [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:^(UIAlertAction *x){lem35ASRBusy=NO;lem35Recognizer=nil;}]];
- [vc presentViewController:a animated:YES completion:nil];
+ lem35ASRBusy=NO;
+ if(cancelled||![D() boolForKey:LEM35RecordMode]||!lem35Current(vc,source,fp)){if(vc.presentedViewController==progress)[progress dismissViewControllerAnimated:YES completion:nil];return;}
+ void (^show)(void)=^{lem35Review(vc,source,fp,t,t.length?@"Whisper offline đã nhận dạng. Kiểm tra nội dung rồi chọn giọng.":failure?:@"Không nhận dạng được.");};
+ if(vc.presentedViewController==progress)[progress dismissViewControllerAnimated:YES completion:show];else if(!vc.presentedViewController)show();
+ });
  });
  }];
 }
