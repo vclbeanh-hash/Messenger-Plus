@@ -519,40 +519,49 @@ static void resetIndividual(UIViewController *vc){
 
 
 
-static NSString *const NV=@"lem.voice28.pitchPreview";
+static NSString *const NV=@"lem.voice29.nativeSendTest";
 static BOOL nvReady;
 static NSMutableArray<NSString *> *nvInstalled;
 static NSMutableDictionary<NSString *,NSNumber *> *nvCounts;
 static NSString *nvAssetState=@"Chưa có asset";
 
+
 static char nvEngineKey;
 static NSString *nvEffectState=@"Chưa thử";
 static BOOL nvPlayReady,nvSendReady;
-@interface LEMPitchPreview : NSObject
-@property(nonatomic,strong) AVAudioEngine *engine;
-@property(nonatomic,strong) AVAudioPlayerNode *node;
-@property(nonatomic,strong) AVAudioFile *file;
-@property(nonatomic,strong) AVAudioUnitTimePitch *pitch;
-@end
-@implementation LEMPitchPreview
-- (void)stop{[self.node stop];[self.engine stop];self.file=nil;self.node=nil;self.engine=nil;self.pitch=nil;}
-- (void)dealloc{[self stop];}
-@end
-static void nvStop(id vc){
- LEMPitchPreview *p=objc_getAssociatedObject(vc,&nvEngineKey);
- objc_setAssociatedObject(vc,&nvEngineKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);[p stop];
-}
+static NSUInteger nvRendered,nvListened,nvHandedOff,nvBlocked;
 static void nvAlert(UIViewController *vc,NSString *title,NSString *msg){
  if(!vc.viewIfLoaded.window||vc.presentedViewController)return;
  UIAlertController *a=[UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
  [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
  [vc presentViewController:a animated:YES completion:nil];
 }
-static NSURL *nvOwnRecordingURL(id obj){
+@interface LEMVoice29State : NSObject <AVAudioPlayerDelegate>
+@property(nonatomic,strong) NSURL *source,*output;
+@property(nonatomic,strong) NSDictionary *fingerprint;
+@property(nonatomic,strong) AVAudioPlayer *player;
+@property(nonatomic,assign) BOOL rendering,heard,submitted,cancelled;
+@end
+@implementation LEMVoice29State
+- (void)audioPlayerDidFinishPlaying:(AVAudioPlayer *)p successfully:(BOOL)ok{
+ if(p!=self.player||self.cancelled||self.submitted)return;
+ self.heard=ok;
+ if(ok){nvListened++;nvEffectState=@"Đã nghe hết file +4 bán âm đã xuất";}
+ else nvEffectState=@"Nghe thử bị gián đoạn";
+}
+- (void)dealloc{
+ [self.player stop];
+ if(self.output&&!self.submitted)[NSFileManager.defaultManager removeItemAtURL:self.output error:nil];
+}
+@end
+static Ivar nvURLIvar(id obj){
  Class c=NSClassFromString(@"MSGVoiceClipRecordingControlsViewController");
- if(!c||![obj isKindOfClass:c])return nil;
+ if(!c||![obj isKindOfClass:c])return NULL;
  Ivar iv=class_getInstanceVariable(c,"_recordingUrl");
- if(!iv||strcmp(ivar_getTypeEncoding(iv),"@\"NSURL\"")!=0)return nil;
+ return iv&&strcmp(ivar_getTypeEncoding(iv),"@\"NSURL\"")==0?iv:NULL;
+}
+static NSURL *nvOwnRecordingURL(id obj){
+ Ivar iv=nvURLIvar(obj);if(!iv)return nil;
  NSURL *url=object_getIvar(obj,iv);
  if(![url isKindOfClass:NSURL.class]||!url.isFileURL)return nil;
  NSURL *resolved=url.URLByResolvingSymlinksInPath.URLByStandardizingPath;
@@ -563,40 +572,129 @@ static NSURL *nvOwnRecordingURL(id obj){
  if(![resolved getResourceValue:&size forKey:NSURLFileSizeKey error:nil]||size.unsignedLongLongValue==0||size.unsignedLongLongValue>25*1024*1024)return nil;
  return resolved;
 }
+static NSDictionary *nvFingerprint(NSURL *url){
+ if(!url)return nil;
+ NSDictionary *a=[NSFileManager.defaultManager attributesOfItemAtPath:url.path error:nil];
+ if(!a[NSFileSize]||!a[NSFileModificationDate])return nil;
+ return @{@"size":a[NSFileSize],@"modified":a[NSFileModificationDate]};
+}
+static BOOL nvStopped(id obj){
+ Class c=NSClassFromString(@"MSGVoiceClipRecordingControlsViewController");
+ Ivar iv=c?class_getInstanceVariable(c,"_recorderController"):NULL;
+ if(!iv||strcmp(ivar_getTypeEncoding(iv),"@\"MSGVoiceClipRecorderController\"")!=0)return NO;
+ id recorder=object_getIvar(obj,iv);
+ SEL sel=NSSelectorFromString(@"isRecording");
+ return recorder&&LEMSignature(recorder,sel,0,'B',"")&&!((BOOL(*)(id,SEL))objc_msgSend)(recorder,sel);
+}
+static BOOL nvSame(id vc,LEMVoice29State *st){
+ return st&&!st.cancelled&&nvStopped(vc)&&[nvOwnRecordingURL(vc) isEqual:st.source]&&[nvFingerprint(st.source) isEqual:st.fingerprint];
+}
+static void nvStop(id vc){
+ LEMVoice29State *p=objc_getAssociatedObject(vc,&nvEngineKey);
+ [p.player stop];p.player=nil;p.cancelled=YES;
+ objc_setAssociatedObject(vc,&nvEngineKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+// Render an independent AAC copy. Preserve source duration/sample rate/channels, leave the original intact.
+static BOOL nvRender(NSURL *source,NSURL *dest,NSString **failure){
+ @autoreleasepool{
+ @try{
+ NSError *err=nil;
+ AVAudioFile *file=[[AVAudioFile alloc]initForReading:source error:&err];AVAudioFormat *fmt=file.processingFormat;
+ const AudioStreamBasicDescription *asbd=file.fileFormat.streamDescription;
+ if(!file||err||!asbd||asbd->mFormatID!=kAudioFormatMPEG4AAC||!fmt||fmt.sampleRate<8000||fmt.sampleRate>48000||fmt.channelCount<1||fmt.channelCount>2||file.length<=0||file.length/fmt.sampleRate>60){
+ if(failure)*failure=@"Chỉ hỗ trợ voice AAC từ 1 đến 60 giây; chưa nhận dạng định dạng hiện tại";return NO;}
+ AVAudioFramePosition target=file.length;
+ AVAudioEngine *engine=[AVAudioEngine new];AVAudioPlayerNode *node=[AVAudioPlayerNode new];AVAudioUnitTimePitch *pitch=[AVAudioUnitTimePitch new];pitch.pitch=400;pitch.rate=1;
+ [engine attachNode:node];[engine attachNode:pitch];
+ [engine connect:node to:pitch format:fmt];[engine connect:pitch to:engine.mainMixerNode format:fmt];
+ if(![engine enableManualRenderingMode:AVAudioEngineManualRenderingModeOffline format:fmt maximumFrameCount:4096 error:&err]){
+ if(failure)*failure=@"Không mở được chế độ render offline";return NO;}
+ NSDictionary *settings=@{AVFormatIDKey:@(kAudioFormatMPEG4AAC),AVSampleRateKey:@(fmt.sampleRate),AVNumberOfChannelsKey:@(fmt.channelCount),AVEncoderBitRateKey:@(fmt.channelCount==1?64000:96000)};
+ AVAudioFile *writer=[[AVAudioFile alloc]initForWriting:dest settings:settings commonFormat:fmt.commonFormat interleaved:fmt.interleaved error:&err];
+ if(!writer||err||![engine startAndReturnError:&err]){if(failure)*failure=@"Không mở được bộ mã hóa AAC";return NO;}
+ [node scheduleFile:file atTime:nil completionHandler:nil];[node play];
+ AVAudioPCMBuffer *buf=[[AVAudioPCMBuffer alloc]initWithPCMFormat:engine.manualRenderingFormat frameCapacity:engine.manualRenderingMaximumFrameCount];
+ AVAudioFramePosition written=0;NSUInteger stalled=0;BOOL ok=buf!=nil;
+ while(ok&&written<target){
+ AVAudioFrameCount count=(AVAudioFrameCount)MIN((AVAudioFramePosition)buf.frameCapacity,target-written);
+ AVAudioEngineManualRenderingStatus status=[engine renderOffline:count toBuffer:buf error:&err];
+ if(status==AVAudioEngineManualRenderingStatusSuccess&&buf.frameLength>0){
+ if(![writer writeFromBuffer:buf error:&err]){ok=NO;break;}written+=buf.frameLength;stalled=0;
+ }else if(status==AVAudioEngineManualRenderingStatusCannotDoInCurrentContext||status==AVAudioEngineManualRenderingStatusInsufficientDataFromInputNode){if(++stalled>80)ok=NO;}
+ else ok=NO;
+ }
+ [node stop];[engine stop];writer=nil;
+ if(!ok||written!=target){if(failure)*failure=@"Render không hoàn thành";return NO;}
+ AVAudioFile *verify=[[AVAudioFile alloc]initForReading:dest error:&err];
+ double seconds=verify&&verify.processingFormat.sampleRate>0?verify.length/verify.processingFormat.sampleRate:0;
+ if(!verify||err||fabs(seconds-target/fmt.sampleRate)>.12||verify.fileFormat.streamDescription->mFormatID!=kAudioFormatMPEG4AAC){
+ if(failure)*failure=@"Không xác minh được định dạng hoặc thời lượng file đầu ra";return NO;}
+ return YES;
+ }@catch(NSException *e){if(failure)*failure=@"Bộ xử lý offline chưa tương thích";return NO;}
+ }
+}
+static void nvPlayRendered(UIViewController *vc,LEMVoice29State *st){
+ if(!nvSame(vc,st)||!st.output||st.submitted)return;
+ [st.player stop];st.heard=NO;
+ NSError *err=nil;st.player=[[AVAudioPlayer alloc]initWithContentsOfURL:st.output error:&err];st.player.delegate=st;
+ if(err||![st.player play]){nvEffectState=@"Không phát được file đã xuất";nvAlert(vc,@"Chưa nghe được",nvEffectState);return;}
+ nvEffectState=@"Đang nghe chính file sẽ thử gửi";
+ __weak LEMVoice29State *w=st;
+ UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Nghe bản đã chỉnh +4 bán âm" message:@"Đây là file đã xử lý, không phải hiệu ứng phát tạm. Hãy nghe hết, sau đó bấm gửi. Khi thử, báo người nhận đây là giọng đã chỉnh." preferredStyle:UIAlertControllerStyleAlert];
+ [a addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
+ [a addAction:[UIAlertAction actionWithTitle:@"Dừng nghe" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[w.player stop];w.heard=NO;}]];
+ [vc presentViewController:a animated:YES completion:nil];
+}
 static void nvPreview(id obj){
  if(!NSThread.isMainThread)return;
- UIViewController *vc=obj;
- if(!vc.viewIfLoaded.window||vc.presentedViewController)return;
- if(objc_getAssociatedObject(vc,&nvEngineKey)){nvStop(vc);nvEffectState=@"Đã dừng hiệu ứng";return;}
- @try{
- NSURL *url=nvOwnRecordingURL(obj);
- if(!url){nvEffectState=@"Không xác minh được file ghi âm hiện tại";nvAlert(vc,@"Chưa nghe được",nvEffectState);return;}
- NSError *err=nil;AVAudioFile *file=[[AVAudioFile alloc]initForReading:url error:&err];
- AVAudioFormat *format=file.processingFormat;
- if(!file||err||!format||format.sampleRate<=0||file.length<=0||file.length/format.sampleRate>60||format.channelCount>2){
- nvEffectState=@"Định dạng hoặc thời lượng chưa hỗ trợ (tối đa 60 giây)";nvAlert(vc,@"Chưa nghe được",nvEffectState);return;}
- LEMPitchPreview *p=[LEMPitchPreview new];p.file=file;p.engine=[AVAudioEngine new];p.node=[AVAudioPlayerNode new];p.pitch=[AVAudioUnitTimePitch new];p.pitch.pitch=400;p.pitch.rate=1;
- [p.engine attachNode:p.node];[p.engine attachNode:p.pitch];
- [p.engine connect:p.node to:p.pitch format:format];[p.engine connect:p.pitch to:p.engine.mainMixerNode format:format];
- [p.engine prepare];
- if(![p.engine startAndReturnError:&err]){[p stop];nvEffectState=@"Không khởi động được bộ phát âm thanh";nvAlert(vc,@"Chưa nghe được",nvEffectState);return;}
- objc_setAssociatedObject(vc,&nvEngineKey,p,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
- __weak UIViewController *w=vc;__weak LEMPitchPreview *wp=p;
- [p.node scheduleFile:file atTime:nil completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack completionHandler:^(AVAudioPlayerNodeCompletionCallbackType type){
- dispatch_async(dispatch_get_main_queue(),^{UIViewController *v=w;LEMPitchPreview *strong=wp;if(v&&strong&&objc_getAssociatedObject(v,&nvEngineKey)==strong){nvStop(v);nvEffectState=@"Đã phát hết bản nghe thử +4 bán âm";}});
- }];
- [p.node play];nvEffectState=@"Đang phát thử +4 bán âm";
- UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Giọng đã chỉnh • nghe thử" message:@"Hiệu ứng tăng cao độ 4 bán âm, không phải AI Voice. Bản ghi gốc không bị sửa. Chưa gửi được giọng đã chỉnh." preferredStyle:UIAlertControllerStyleAlert];
- [a addAction:[UIAlertAction actionWithTitle:@"Dừng / Đóng" style:UIAlertActionStyleCancel handler:^(UIAlertAction *x){UIViewController *v=w;if(v)nvStop(v);}]];
- [vc presentViewController:a animated:YES completion:nil];
- }@catch(NSException *e){nvStop(vc);nvEffectState=@"Bộ phát chưa tương thích";nvAlert(vc,@"Không phát được",nvEffectState);}
+ UIViewController *vc=obj;if(!vc.viewIfLoaded.window||vc.presentedViewController)return;
+ LEMVoice29State *st=objc_getAssociatedObject(vc,&nvEngineKey);
+ if(st.submitted)return;
+ if(st.rendering)return;
+ if(nvSame(vc,st)&&st.output){nvPlayRendered(vc,st);return;}
+ nvStop(vc);
+ NSURL *source=nvOwnRecordingURL(vc);NSDictionary *fp=nvFingerprint(source);
+ if(!source||!fp||!nvStopped(vc)){nvEffectState=@"Bản ghi chưa dừng hoặc không xác minh được file";nvAlert(vc,@"Chưa thể xử lý",nvEffectState);return;}
+ st=[LEMVoice29State new];st.source=source;st.fingerprint=fp;st.rendering=YES;
+ st.output=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"LEM-Voice29-%@.m4a",NSUUID.UUID.UUIDString]]];
+ objc_setAssociatedObject(vc,&nvEngineKey,st,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+ nvEffectState=@"Đang xuất file giọng đã chỉnh";nvAlert(vc,@"Đang xử lý",@"Bấm Play lại sau khi trạng thái báo hoàn tất. Không tự gửi.");
+ __weak UIViewController *w=vc;
+ dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+ NSString *failure=nil;BOOL ok=nvRender(st.source,st.output,&failure);
+ dispatch_async(dispatch_get_main_queue(),^{
+ st.rendering=NO;UIViewController *v=w;
+ if(!v||objc_getAssociatedObject(v,&nvEngineKey)!=st||!nvSame(v,st)||![D() boolForKey:NV]){
+ [NSFileManager.defaultManager removeItemAtURL:st.output error:nil];return;}
+ if(!ok){nvEffectState=failure?:@"Xuất thất bại";nvStop(v);nvAlert(v,@"Chưa xử lý được",nvEffectState);return;}
+ nvRendered++;nvEffectState=@"Đã xuất AAC • bấm Play để nghe";
+ if(!v.presentedViewController)nvPlayRendered(v,st);
+ });
+ });
 }
-static void nvConfirmOriginal(id obj,SEL sel,IMP prior){
- nvStop(obj);UIViewController *vc=obj;
- if(!vc.viewIfLoaded.window||vc.presentedViewController)return;
- UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Chưa gửi được giọng đã chỉnh" message:@"Bản thử chỉ đổi giọng khi nghe. Nếu tiếp tục gửi, người nhận sẽ nghe giọng thật. Anh có muốn gửi bản gốc không?" preferredStyle:UIAlertControllerStyleAlert];
- __weak UIViewController *w=vc;NSURL *expected=nvOwnRecordingURL(vc);
- [a addAction:[UIAlertAction actionWithTitle:@"Gửi giọng thật" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){UIViewController *v=w;NSURL *now=nvOwnRecordingURL(v);if(v.viewIfLoaded.window&&expected&&[now isEqual:expected])((void(*)(id,SEL))prior)(v,sel);}]];
+static void nvConfirmSend(id obj,SEL sel,IMP prior){
+ UIViewController *vc=obj;if(!NSThread.isMainThread||!vc.viewIfLoaded.window||vc.presentedViewController)return;
+ LEMVoice29State *st=objc_getAssociatedObject(vc,&nvEngineKey);
+ if(st.submitted)return;
+ if(!nvSame(vc,st)||st.rendering||!st.output||!st.heard||!nvURLIvar(vc)){
+ nvBlocked++;nvEffectState=@"Chặn gửi: chưa có file đã nghe hoặc bản ghi thay đổi";
+ nvAlert(vc,@"Chưa gửi",@"Bấm Play để xuất file, nghe hết bản đã chỉnh rồi gửi lại. Không tự gửi giọng thật.");return;
+ }
+ UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Thử gửi voice đã chỉnh?" message:@"Sẽ đưa đúng file AAC đã nghe vào đường gửi Messenger gốc. Đây là bản thử nghiệm; chưa xác nhận người nhận nghe đúng. Chỉ thử trong chat của mình hoặc người biết đây là giọng đã chỉnh. Sóng âm giữ từ bản gốc." preferredStyle:UIAlertControllerStyleAlert];
+ __weak UIViewController *w=vc;
+ [a addAction:[UIAlertAction actionWithTitle:@"Gửi thử • đã báo người nhận" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
+ UIViewController *v=w;Ivar iv=nvURLIvar(v);
+ if(!v.viewIfLoaded.window||![D() boolForKey:NV]||objc_getAssociatedObject(v,&nvEngineKey)!=st||!nvSame(v,st)||!st.heard||st.submitted||!iv||!nvFingerprint(st.output)){nvBlocked++;nvEffectState=@"Chặn gửi: điều kiện thay đổi";return;}
+ // Binary confirmed the native send completion reads _recordingUrl, _recordingDuration and _waveformAmplitudes.
+ // Leave the replacement URL in the controller for the asynchronous native send; never overwrite original bytes.
+ @try{
+ object_setIvar(v,iv,st.output);
+ if(![object_getIvar(v,iv) isEqual:st.output]){object_setIvar(v,iv,st.source);nvBlocked++;nvEffectState=@"Không gán được URL";return;}
+ st.submitted=YES;[st.player stop];nvHandedOff++;
+ nvEffectState=@"Đã chuyển URL AAC vào đường gửi • chưa xác minh đầu nhận";
+ ((void(*)(id,SEL))prior)(v,sel);
+ }@catch(NSException *e){nvEffectState=@"Luồng gửi gặp lỗi • không tự thử lại";if(!st.submitted)object_setIvar(v,iv,st.source);}
+ }]];
  [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];[vc presentViewController:a animated:YES completion:nil];
 }
 static void nvInstallPreview(void){
@@ -605,15 +703,24 @@ static void nvInstallPreview(void){
  Method pm=c?class_getInstanceMethod(c,play):NULL,sm=c?class_getInstanceMethod(c,send):NULL;
  if(!exactMethod(pm,0,'v',"")||!exactMethod(sm,0,'v',""))return;
  IMP originalSend=method_getImplementation(sm),originalPlay=method_getImplementation(pm);
- nvSendReady=installIMP(c,send,imp_implementationWithBlock(^(id obj){if([D() boolForKey:NV]){nvConfirmOriginal(obj,send,originalSend);return;}((void(*)(id,SEL))originalSend)(obj,send);}),sm);
+ nvSendReady=installIMP(c,send,imp_implementationWithBlock(^(id obj){if([D() boolForKey:NV]){nvConfirmSend(obj,send,originalSend);return;}((void(*)(id,SEL))originalSend)(obj,send);}),sm);
  if(!nvSendReady)return;
  nvPlayReady=installIMP(c,play,imp_implementationWithBlock(^(id obj){if([D() boolForKey:NV]){nvPreview(obj);return;}((void(*)(id,SEL))originalPlay)(obj,play);}),pm);
  SEL leave=@selector(viewWillDisappear:);Method lm=class_getInstanceMethod(c,leave);
  if(exactMethod(lm,1,'v',"B")){IMP old=method_getImplementation(lm);installIMP(c,leave,imp_implementationWithBlock(^(id obj,BOOL anim){if(![obj presentedViewController])nvStop(obj);((void(*)(id,SEL,BOOL))old)(obj,leave,anim);}),lm);}
- for(NSString *name in @[@"_HandlePause",@"_HandleCancel",@"_HandleReset",@"_HandleAddRecording"]){
+ for(NSString *name in @[@"_HandleCancel",@"_HandleReset",@"_HandleAddRecording"]){
  SEL sel=NSSelectorFromString(name);Method m=class_getInstanceMethod(c,sel);if(!exactMethod(m,0,'v',""))continue;
  IMP old=method_getImplementation(m);installIMP(c,sel,imp_implementationWithBlock(^(id obj){nvStop(obj);((void(*)(id,SEL))old)(obj,sel);}),m);
  }
+ // Delete only our stale temporary copies, not any Messenger recording.
+ dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
+ NSURL *dir=[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES];
+ for(NSURL *u in [NSFileManager.defaultManager contentsOfDirectoryAtURL:dir includingPropertiesForKeys:@[NSURLContentModificationDateKey] options:0 error:nil]){
+ if(![u.lastPathComponent hasPrefix:@"LEM-Voice29-"]||![u.pathExtension isEqual:@"m4a"])continue;
+ NSDate *date=nil;[u getResourceValue:&date forKey:NSURLContentModificationDateKey error:nil];
+ if(date&&[date timeIntervalSinceNow]<-172800)[NSFileManager.defaultManager removeItemAtURL:u error:nil];
+ }
+ });
 }
 
 static void nvEvent(NSString *name){
@@ -647,15 +754,16 @@ static void nvHook(NSString *className,NSString *methodName,NSString *label,BOOL
  if(installIMP(c,sel,replacement,m)&&method_getImplementation(class_getInstanceMethod(c,sel))==replacement){[nvInstalled addObject:label];nvCounts[label]=@0;nvReady=YES;}
 }
 static NSString *nativeVoiceReport(void){
- NSMutableArray *lines=[NSMutableArray arrayWithArray:@[@"LEM Beta 28 • Pitch Preview", [NSString stringWithFormat:@"Chẩn đoán: %@",[D() boolForKey:NV]?@"Bật":@"Tắt"],[NSString stringWithFormat:@"Hook cài: %lu",(unsigned long)nvInstalled.count]]];
+ NSMutableArray *lines=[NSMutableArray arrayWithArray:@[@"LEM Beta 29 • Native Send Test", [NSString stringWithFormat:@"Chẩn đoán: %@",[D() boolForKey:NV]?@"Bật":@"Tắt"],[NSString stringWithFormat:@"Hook cài: %lu",(unsigned long)nvInstalled.count]]];
  for(NSString *name in nvInstalled)[lines addObject:[NSString stringWithFormat:@"%@: %@",name,nvCounts[name]?:@0]];
  [lines addObject:[@"Asset: " stringByAppendingString:nvAssetState]];
  [lines addObject:[@"Hiệu ứng: " stringByAppendingString:nvEffectState]];
- [lines addObject:@"Chỉ nghe thử hiệu ứng. Không thay file, không gửi giọng đã chỉnh."];
+ [lines addObject:[NSString stringWithFormat:@"Xuất AAC: %lu • Nghe hết: %lu • Chuyển đường gửi: %lu • Chặn: %lu",(unsigned long)nvRendered,(unsigned long)nvListened,(unsigned long)nvHandedOff,(unsigned long)nvBlocked]];
+ [lines addObject:@"Không ghi âm vào log. Chuyển đường gửi không chứng minh bên nhận đã nhận đúng."];
  return [lines componentsJoinedByString:@"\n"];
 }
 static void nativeVoiceInfo(UIViewController *vc){
- UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Kiểm tra luồng voice gốc" message:[nativeVoiceReport() stringByAppendingString:@"\n\nBật nghe thử đổi giọng, ghi âm, dừng, bấm Play. Bản này chỉ nghe hiệu ứng, chưa gửi được giọng đã chỉnh."] preferredStyle:UIAlertControllerStyleAlert];
+ UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Kiểm tra luồng voice gốc" message:[nativeVoiceReport() stringByAppendingString:@"\n\nBật gửi thử voice đã chỉnh, ghi âm, dừng, bấm Play để xuất AAC. Nghe hết rồi gửi thử trong chat của mình hoặc người đã biết giọng được chỉnh. Kiểm tra bản đã nhận."] preferredStyle:UIAlertControllerStyleAlert];
  [a addAction:[UIAlertAction actionWithTitle:@"Sao chép chẩn đoán" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){UIPasteboard.generalPasteboard.string=nativeVoiceReport();}]];
  [a addAction:[UIAlertAction actionWithTitle:@"Đặt lại chỉ số" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){for(NSString *k in nvInstalled)nvCounts[k]=@0;nvAssetState=@"Chưa có asset";}]];
  [a addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];[vc presentViewController:a animated:YES completion:nil];
@@ -682,14 +790,14 @@ static void installNativeVoice(void){
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView{return 4;}
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s{return s==0?6:s==1?5:s==2?4:2;}
 - (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s{return s==0?@"GIAO DIỆN":s==1?@"BẢO MẬT":s==2?@"CÔNG CỤ CHAT":@"CHẨN ĐOÁN";}
-- (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s{return s==0?@"Nền Beta 10. Chỉ áp kính trong cuộc chat, không chỉnh tìm kiếm. Mức trong suốt giảm nền gốc, không đổi màu chủ đề.":s==1?@"Giữ hai ngón trên màn hình chat để bật/tắt khóa riêng khi xác minh được ID. Ghost chỉ hạn chế một đường gửi trạng thái đã đọc.":s==2?@"Thử hiệu ứng cao độ khi nghe. Chưa gửi giọng đã chỉnh.":@"Chỉ ghi tên lớp giao diện, không ghi nội dung tin nhắn.";}
+- (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s{return s==0?@"Nền Beta 10. Chỉ áp kính trong cuộc chat, không chỉnh tìm kiếm. Mức trong suốt giảm nền gốc, không đổi màu chủ đề.":s==1?@"Giữ hai ngón trên màn hình chat để bật/tắt khóa riêng khi xác minh được ID. Ghost chỉ hạn chế một đường gửi trạng thái đã đọc.":s==2?@"Thử xuất và gửi AAC qua đường voice gốc. Chưa xác minh đầu nhận.":@"Chỉ ghi tên lớp giao diện, không ghi nội dung tin nhắn.";}
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)p{
  UITableViewCell *c=[[UITableViewCell alloc]initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
  if(p.section==3&&p.row==1){c.textLabel.text=@"Sao chép chẩn đoán kính";c.detailTextLabel.text=[NSString stringWithFormat:@"%lu lớp đã hiển thị",(unsigned long)activeGlass.count];c.imageView.image=[UIImage systemImageNamed:@"doc.on.doc"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
  if(p.section==0&&p.row==4){c.textLabel.text=@"Khôi phục mức Beta 10";c.imageView.image=[UIImage systemImageNamed:@"arrow.counterclockwise"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
  if(p.section==1&&p.row==3){c.textLabel.text=@"Ghost • hạn chế đã xem";c.detailTextLabel.text=ghostReady?@"Thử nghiệm · không bảo đảm ẩn mọi trạng thái":@"Chưa tương thích";c.imageView.image=[UIImage systemImageNamed:@"eye.slash"];UISwitch *sw=[UISwitch new];sw.on=[D() boolForKey:GH];sw.enabled=ghostReady;sw.tag=8;[sw addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];c.accessoryView=sw;c.selectionStyle=UITableViewCellSelectionStyleNone;return c;}
  if(p.section==1&&p.row==4){c.textLabel.text=@"Face ID từng chat";c.detailTextLabel.text=[NSString stringWithFormat:@"%lu khóa · giữ 2 ngón trong chat",(unsigned long)individualLocks().count];c.imageView.image=[UIImage systemImageNamed:@"faceid"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
- if(p.section==2&&p.row==2){c.textLabel.text=@"Nghe thử đổi giọng";c.detailTextLabel.text=@"Hiệu ứng +4 bán âm • chưa gửi được";c.imageView.image=[UIImage systemImageNamed:@"waveform"];UISwitch *sw=[UISwitch new];sw.on=[D() boolForKey:NV];sw.enabled=nvPlayReady&&nvSendReady;sw.tag=26;[sw addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];c.accessoryView=sw;c.selectionStyle=UITableViewCellSelectionStyleNone;return c;}
+ if(p.section==2&&p.row==2){c.textLabel.text=@"Gửi thử voice đã chỉnh";c.detailTextLabel.text=@"Hiệu ứng +4 bán âm • thử gửi AAC";c.imageView.image=[UIImage systemImageNamed:@"waveform"];UISwitch *sw=[UISwitch new];sw.on=[D() boolForKey:NV];sw.enabled=nvPlayReady&&nvSendReady;sw.tag=26;[sw addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];c.accessoryView=sw;c.selectionStyle=UITableViewCellSelectionStyleNone;return c;}
  if(p.section==2&&p.row==3){c.textLabel.text=@"Sao chép log voice";c.detailTextLabel.text=nvAssetState;c.imageView.image=[UIImage systemImageNamed:@"info.circle"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
  if(p.section==2&&p.row==1){c.textLabel.text=@"Ẩn gợi ý kết bạn";c.detailTextLabel.text=pymkHooks?@"Thử nghiệm · mở lại Messenger":@"Chưa nhận diện được hàm hỗ trợ";c.imageView.image=[UIImage systemImageNamed:@"person.crop.circle.badge.minus"];UISwitch *sw=[UISwitch new];sw.on=[D() boolForKey:PY];sw.enabled=pymkHooks>0;sw.tag=7;[sw addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];c.accessoryView=sw;c.selectionStyle=UITableViewCellSelectionStyleNone;return c;}
  if(p.section==2){c.textLabel.text=@"Ghi chú liên hệ";c.detailTextLabel.text=@"Sổ tay cục bộ theo biệt danh";c.imageView.image=[UIImage systemImageNamed:@"note.text"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
@@ -720,7 +828,7 @@ static void installNativeVoice(void){
  if(p.section==1&&p.row==4){resetIndividual(self);return;}
  if(p.section==2){if(p.row==0)showNotes(self);else if(p.row==3)nativeVoiceInfo(self);return;}
  if(p.section!=3||p.row!=1)return;
- NSString *report=[NSString stringWithFormat:@"LEM Beta 28 Pitch Preview\\nKhóa toàn bộ: %@\\nSố chat khóa: %lu\\nQuyết định cuối: %@\\nHook: %@\\nDisplayed: %@\\nSurfaces:\\n%@",[D() boolForKey:L]?@"Bật":@"Tắt",(unsigned long)individualLocks().count,lastLockDecision,[installedGlass componentsJoinedByString:@", "],[[activeGlass allObjects] componentsJoinedByString:@", "],[[surfaceLog array] componentsJoinedByString:@"\\n"]];
+ NSString *report=[NSString stringWithFormat:@"LEM Beta 29 Native Send Test\\nKhóa toàn bộ: %@\\nSố chat khóa: %lu\\nQuyết định cuối: %@\\nHook: %@\\nDisplayed: %@\\nSurfaces:\\n%@",[D() boolForKey:L]?@"Bật":@"Tắt",(unsigned long)individualLocks().count,lastLockDecision,[installedGlass componentsJoinedByString:@", "],[[activeGlass allObjects] componentsJoinedByString:@", "],[[surfaceLog array] componentsJoinedByString:@"\\n"]];
  UIPasteboard.generalPasteboard.string=report;
  UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Đã sao chép" message:@"Gửi nội dung chẩn đoán cho em sau khi mở màn hình chat." preferredStyle:UIAlertControllerStyleAlert];[a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];
 }
@@ -856,5 +964,5 @@ __attribute__((constructor)) static void install(void){dispatch_async(dispatch_g
  NSMutableSet *seen=[NSMutableSet new];NSUInteger hits=0;for(NSUInteger i=0;i<sizeof(targets)/sizeof(targets[0]);i++){Class c=objc_getClass(targets[i]);if(!c)continue;NSString *name=NSStringFromClass(c);if([seen containsObject:name])continue;[seen addObject:name];if(viewHook(targets[i])){hits++;[installedGlass addObject:name];}}
  installPymk();installGhost();installNativeVoice();[D() setBool:NO forKey:@"lem.extras.reply18.enabled"];[D() setBool:NO forKey:@"lem.extras.reply16.enabled"];
  BOOL locked=chatHook("MSGThreadViewController");if(!locked)locked=chatHook("HCHKitChatScreen.HCHKitChatViewController");
- NSLog(@"[LEM Mod Beta28PitchPreview] glass=%lu chat=%d",(unsigned long)hits,locked);
+ NSLog(@"[LEM Mod Beta29NativeSend] glass=%lu chat=%d",(unsigned long)hits,locked);
  });}
