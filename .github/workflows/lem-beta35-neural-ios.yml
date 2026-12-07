@@ -2,6 +2,9 @@ name: LEM Beta 35 - Neural iOS feasibility
 on:
   push:
     branches: [lem-beta35-neural-ios]
+    paths:
+      - 'lem-beta2/LemNeural35.c'
+      - '.github/workflows/lem-beta35-neural-ios.yml'
   workflow_dispatch:
 permissions:
   contents: read
