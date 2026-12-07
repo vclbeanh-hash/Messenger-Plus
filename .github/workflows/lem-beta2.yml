@@ -2,6 +2,10 @@ name: LEM Beta 35 Messenger UI compile
 on:
   push:
     branches: [lem-beta35-neural-ios]
+    paths:
+      - 'lem-beta2/LemExtras.m'
+      - 'lem-beta2/LemWorld.cpp'
+      - '.github/workflows/lem-beta2.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -10,7 +14,20 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Cache compiled Opus and WORLD objects
+        id: audio-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/opus-ios/libopus.a
+            /tmp/opus-1.5.2/include
+            /tmp/opus-1.5.2/COPYING
+            /tmp/world-objects
+            out/WORLD-LICENSE.txt
+            out/OPUS-LICENSE.txt
+          key: lem35-audio-${{ runner.os }}-${{ runner.arch }}-opus152-world13afdd6-${{ hashFiles('lem-beta2/LemWorld.cpp') }}-v1
       - name: Build libopus 1.5.2 for iOS
+        if: steps.audio-cache.outputs.cache-hit != 'true'
         run: |
           curl --fail --location --retry 2 https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz -o /tmp/opus.tar.gz
           tar xzf /tmp/opus.tar.gz -C /tmp
@@ -18,6 +35,7 @@ jobs:
           cmake --build /tmp/opus-ios --config Release --parallel 4
           test -f /tmp/opus-ios/libopus.a
       - name: Build and smoke-test WORLD
+        if: steps.audio-cache.outputs.cache-hit != 'true'
         run: |
           git clone https://github.com/mmorise/World.git /tmp/world
           git -C /tmp/world checkout 13afdd6df75efb85c0c90ab15a3e65014fffd04c
@@ -42,6 +60,6 @@ jobs:
           otool -L out/LemExtras.dylib
       - uses: actions/upload-artifact@v4
         with:
-          name: LemExtras-Beta35-Preview
+          name: LemExtras-Beta35-Recording
           path: out/
           if-no-files-found: error
