@@ -30,6 +30,15 @@ jobs:
         run: |
           SRC="$RUNNER_TEMP/audio.cpp"
           cp lem-beta2/LemNeural35.c "$SRC/LemNeural35.c"
+          python3 - "$SRC/external/sentencepiece/src/CMakeLists.txt" <<'PY'
+          import pathlib,sys
+          p=pathlib.Path(sys.argv[1])
+          s=p.read_text()
+          old='if (CMAKE_SYSTEM_NAME STREQUAL "iOS")\n  set_xcode_property(spm_encode'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,'if (CMAKE_SYSTEM_NAME STREQUAL "iOS" AND COMMAND set_xcode_property)\n  set_xcode_property(spm_encode'))
+          PY
+
           cat >> "$SRC/CMakeLists.txt" <<'EOF'
           add_library(lem_neural35 SHARED LemNeural35.c)
           target_include_directories(lem_neural35 PRIVATE include)
@@ -44,7 +53,7 @@ jobs:
             -DAUDIOCPP_DEPLOYMENT_BUILD=ON -DENGINE_ENABLE_NATIVE_CPU=OFF \
             -DENGINE_ENABLE_OPENMP=OFF -DENGINE_ENABLE_ANE=OFF \
             -DENGINE_ENABLE_METAL=OFF -DENGINE_ENABLE_LLAMAFILE=OFF \
-            -DGGML_BLAS=OFF
+            -DGGML_BLAS=OFF -DGGML_OPENMP=OFF -DBUILD_SHARED_LIBS=OFF -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF
           cmake --build "$RUNNER_TEMP/neural-ios" --target lem_neural35 --parallel 4
           LIB="$(find "$RUNNER_TEMP/neural-ios" -name 'liblem_neural35.dylib' -type f -print -quit)"
           test -n "$LIB"
