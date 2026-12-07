@@ -973,7 +973,7 @@ static void lem35Notice(UIViewController *vc, NSString *msg){
  UIActivityViewController *sheet=[[UIActivityViewController alloc] initWithActivityItems:@[url,@"Đây là giọng nói tổng hợp AI."] applicationActivities:nil];
  sheet.popoverPresentationController.sourceView=vc.view;
  sheet.popoverPresentationController.sourceRect=CGRectMake(CGRectGetMidX(vc.view.bounds),CGRectGetMidY(vc.view.bounds),1,1);
- [vc presentViewController:sheet animated:YES completion:nil];
+ dispatch_after(dispatch_time(DISPATCH_TIME_NOW,450*NSEC_PER_MSEC),dispatch_get_main_queue(),^{if(vc.viewIfLoaded.window&&!vc.presentedViewController)[vc presentViewController:sheet animated:YES completion:nil];});
  }]];
  [a addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
  [vc presentViewController:a animated:YES completion:nil];
@@ -988,36 +988,6 @@ static NSURLSession *lem35Session(void){
  NSURLSessionConfiguration *c=[NSURLSessionConfiguration ephemeralSessionConfiguration];
  c.timeoutIntervalForRequest=45;c.timeoutIntervalForResource=90;c.URLCache=nil;c.HTTPCookieStorage=nil;
  return [NSURLSession sessionWithConfiguration:c];
-}
-static void lem35Configure(UIViewController *vc){
- UIAlertController *a=[UIAlertController alertControllerWithTitle:@"ElevenLabs • API Key" message:@"Nhập khóa riêng có quyền Text to Speech và Voices Read. Khóa chỉ giữ trong RAM đến khi thoát ứng dụng, không lưu vào IPA hay nhật ký." preferredStyle:UIAlertControllerStyleAlert];
- [a addTextFieldWithConfigurationHandler:^(UITextField *f){f.secureTextEntry=YES;f.placeholder=@"xi-api-key";f.autocorrectionType=UITextAutocorrectionTypeNo;f.autocapitalizationType=UITextAutocapitalizationTypeNone;}];
- [a addAction:[UIAlertAction actionWithTitle:@"Lưu trong phiên" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){lem35ElevenKey=[a.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];lem35VoiceID=nil;lem35VoiceName=nil;}]];
- [a addAction:[UIAlertAction actionWithTitle:@"Xóa khóa" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){lem35ElevenKey=nil;lem35VoiceID=nil;lem35VoiceName=nil;}]];
- [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
- [vc presentViewController:a animated:YES completion:nil];
-}
-static void lem35ChooseVoice(UIViewController *vc){
- if(!lem35ElevenKey.length){lem35Configure(vc);return;}
- if(lem35Busy)return;lem35Busy=YES;
- NSMutableURLRequest *r=[NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://api.elevenlabs.io/v2/voices?page_size=100"]];
- [r setValue:lem35ElevenKey forHTTPHeaderField:@"xi-api-key"];
- NSURLSession *session=lem35Session();
- [[session dataTaskWithRequest:r completionHandler:^(NSData *data,NSURLResponse *response,NSError *error){
- NSInteger status=[(NSHTTPURLResponse *)response statusCode];
- id json=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]:nil;
- NSArray *voices=[json isKindOfClass:NSDictionary.class]&&[json[@"voices"] isKindOfClass:NSArray.class]?json[@"voices"]:@[];
- NSMutableArray *allowed=[NSMutableArray array];
- for(id v in voices){if(![v isKindOfClass:NSDictionary.class])continue;NSDictionary *labels=[v[@"labels"] isKindOfClass:NSDictionary.class]?v[@"labels"]:@{};
- if([v[@"category"] isEqual:@"premade"]&&[labels[@"gender"] isEqual:@"female"]&&[v[@"name"] isKindOfClass:NSString.class]&&[v[@"voice_id"] isKindOfClass:NSString.class]) [allowed addObject:v];}
- [session finishTasksAndInvalidate];
- dispatch_async(dispatch_get_main_queue(),^{lem35Busy=NO;if(!vc.viewIfLoaded.window||vc.presentedViewController)return;
- if(error||status!=200||!allowed.count){lem35Notice(vc,[NSString stringWithFormat:@"Không có giọng nữ mặc định khả dụng (HTTP %ld). Kiểm tra API Key và quyền Voices Read.",(long)status]);return;}
- UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Chọn giọng nữ ElevenLabs" message:@"Giọng mặc định trong tài khoản. Chưa xác minh chất giọng vùng miền." preferredStyle:UIAlertControllerStyleAlert];
- for(NSDictionary *v in allowed){[a addAction:[UIAlertAction actionWithTitle:v[@"name"] style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){lem35VoiceID=[v[@"voice_id"] copy];lem35VoiceName=[v[@"name"] copy];}]];}
- [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];[vc presentViewController:a animated:YES completion:nil];
- });
- }] resume];
 }
 static void lem35Render(UIViewController *vc, NSInteger region, NSString *text){
  if(lem35Busy)return;
@@ -1048,7 +1018,7 @@ static void lem35Render(UIViewController *vc, NSInteger region, NSString *text){
  }] resume];
  }]];
  [confirm addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
- dispatch_async(dispatch_get_main_queue(),^{if(vc.viewIfLoaded.window&&!vc.presentedViewController)[vc presentViewController:confirm animated:YES completion:nil];});
+ dispatch_after(dispatch_time(DISPATCH_TIME_NOW,450*NSEC_PER_MSEC),dispatch_get_main_queue(),^{if(vc.viewIfLoaded.window&&!vc.presentedViewController)[vc presentViewController:confirm animated:YES completion:nil];});
 }
 static BOOL lem35ASRBusy;
 static BOOL lem35Current(UIViewController *vc,NSURL *source,NSDictionary *fp){
@@ -1121,16 +1091,71 @@ static void lem35RecordingPreview(UIViewController *vc){
  });
  }];
 }
-static void lem35Menu(UIViewController *vc){
- UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Giọng AI ElevenLabs" message:[NSString stringWithFormat:@"Whisper nhận dạng offline. Tạo giọng online. Giọng: %@.",lem35VoiceName?:@"Chưa chọn"] preferredStyle:UIAlertControllerStyleAlert];
- [a addTextFieldWithConfigurationHandler:^(UITextField *f){f.placeholder=@"Nội dung nghe thử";}];
- [a addAction:[UIAlertAction actionWithTitle:@"Nghe thử AI" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){lem35Render(vc,0,[a.textFields.firstObject.text copy]);}]];
- [a addAction:[UIAlertAction actionWithTitle:@"Nhập API Key" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){dispatch_async(dispatch_get_main_queue(),^{lem35Configure(vc);});}]];
- [a addAction:[UIAlertAction actionWithTitle:@"Chọn giọng nữ" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){dispatch_async(dispatch_get_main_queue(),^{lem35ChooseVoice(vc);});}]];
- [a addAction:[UIAlertAction actionWithTitle:([D() boolForKey:LEM35RecordMode]?@"Tắt AI trong ghi âm":@"Bật AI trong ghi âm") style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[D() setBool:![D() boolForKey:LEM35RecordMode] forKey:LEM35RecordMode];}]];
- [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];[vc presentViewController:a animated:YES completion:nil];
+@interface LEMVoiceStudio : UITableViewController <UITextFieldDelegate>
+@property(nonatomic,strong) UITextField *keyField;
+@property(nonatomic,strong) UITextField *previewField;
+@property(nonatomic,strong) NSArray<NSDictionary *> *voices;
+@property(nonatomic,copy) NSString *statusText;
+@property(nonatomic,assign) BOOL loading;
+@property(nonatomic,assign) NSUInteger requestVersion;
+@end
+@implementation LEMVoiceStudio
+- (void)viewDidLoad{
+ [super viewDidLoad];self.title=@"LEM Voice Studio";self.tableView.backgroundColor=UIColor.systemGroupedBackgroundColor;
+ self.voices=@[];self.statusText=lem35ElevenKey.length?@"Đã có khóa trong phiên • tải danh sách giọng":@"Nhập API Key để kết nối";
+ self.keyField=[[UITextField alloc]init];self.keyField.placeholder=@"API Key ElevenLabs";self.keyField.secureTextEntry=YES;self.keyField.text=lem35ElevenKey;self.keyField.autocorrectionType=UITextAutocorrectionTypeNo;self.keyField.autocapitalizationType=UITextAutocapitalizationTypeNone;self.keyField.clearButtonMode=UITextFieldViewModeWhileEditing;self.keyField.delegate=self;
+ self.previewField=[[UITextField alloc]init];self.previewField.placeholder=@"Nhập câu tiếng Việt nghe thử";self.previewField.text=@"Chào bạn, hôm nay bạn thế nào?";self.previewField.delegate=self;
 }
-
+- (BOOL)textFieldShouldReturn:(UITextField *)field{[field resignFirstResponder];return YES;}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)t{return 4;}
+- (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s{return s==0?1:s==1?3:s==2?MAX((NSUInteger)1,self.voices.count):2;}
+- (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s{return @[@"WHISPER × ELEVENLABS",@"KẾT NỐI API",@"CHỌN GIỌNG NỮ",@"NGHE THỬ"][s];}
+- (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s{return s==0?@"Nhận dạng offline. Chỉ văn bản đã duyệt được gửi đến ElevenLabs.":s==1?self.statusText:s==2?@"Giọng mặc định của ElevenLabs. Chạm một giọng để chọn.":@"Tạo audio tổng hợp có thông báo AI. Có thể sử dụng credits.";}
+- (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)p{
+ UITableViewCell *c=[[UITableViewCell alloc]initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];c.textLabel.numberOfLines=0;c.detailTextLabel.numberOfLines=0;c.tintColor=UIColor.systemBlueColor;
+ if(p.section==0){c.textLabel.text=@"Kích hoạt AI trong ghi âm";c.detailTextLabel.text=@"Whisper offline • ElevenLabs online";c.imageView.image=[UIImage systemImageNamed:@"waveform"];UISwitch *sw=[UISwitch new];sw.on=[D() boolForKey:LEM35RecordMode];[sw addTarget:self action:@selector(toggleAI:) forControlEvents:UIControlEventValueChanged];c.accessoryView=sw;c.selectionStyle=UITableViewCellSelectionStyleNone;}
+ else if((p.section==1&&p.row==0)||(p.section==3&&p.row==0)){UITextField *f=p.section==1?self.keyField:self.previewField;[f removeFromSuperview];f.translatesAutoresizingMaskIntoConstraints=NO;[c.contentView addSubview:f];[NSLayoutConstraint activateConstraints:@[[f.leadingAnchor constraintEqualToAnchor:c.contentView.leadingAnchor constant:16],[f.trailingAnchor constraintEqualToAnchor:c.contentView.trailingAnchor constant:-16],[f.topAnchor constraintEqualToAnchor:c.contentView.topAnchor constant:12],[f.bottomAnchor constraintEqualToAnchor:c.contentView.bottomAnchor constant:-12]]];c.selectionStyle=UITableViewCellSelectionStyleNone;}
+ else if(p.section==1){c.textLabel.text=p.row==1?(self.loading?@"Đang kết nối…":@"Lưu khóa & tải giọng nữ"):@"Xóa API Key";c.textLabel.textColor=p.row==1?UIColor.systemBlueColor:UIColor.systemRedColor;c.imageView.image=[UIImage systemImageNamed:p.row==1?@"arrow.clockwise":@"trash"];}
+ else if(p.section==2){if(!self.voices.count){c.textLabel.text=self.loading?@"Đang tải danh sách…":(lem35VoiceName?:@"Chưa có danh sách giọng");c.detailTextLabel.text=@"Dùng nút kết nối phía trên";c.selectionStyle=UITableViewCellSelectionStyleNone;}else{NSDictionary *v=self.voices[p.row];c.textLabel.text=v[@"name"];NSDictionary *labels=[v[@"labels"] isKindOfClass:NSDictionary.class]?v[@"labels"]:@{};c.detailTextLabel.text=[labels[@"accent"] isKindOfClass:NSString.class]?labels[@"accent"]:@"Giọng nữ mặc định";c.imageView.image=[UIImage systemImageNamed:@"person.wave.2"];c.accessoryType=[lem35VoiceID isEqual:v[@"voice_id"]]?UITableViewCellAccessoryCheckmark:UITableViewCellAccessoryNone;}}
+ else {c.textLabel.text=@"Nghe thử giọng AI";c.detailTextLabel.text=lem35VoiceName?:@"Chưa chọn giọng";c.textLabel.textColor=UIColor.systemBlueColor;c.imageView.image=[UIImage systemImageNamed:@"play.circle"];}
+ return c;
+}
+- (void)toggleAI:(UISwitch *)sw{[D() setBool:sw.on forKey:LEM35RecordMode];}
+- (void)loadVoices{
+ if(self.loading)return;[self.view endEditing:YES];NSString *key=[self.keyField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+ if(!key.length){self.statusText=@"Chưa nhập API Key.";[self.tableView reloadData];return;}
+ if(![key isEqual:lem35ElevenKey]){lem35VoiceID=nil;lem35VoiceName=nil;self.voices=@[];}
+ lem35ElevenKey=[key copy];self.loading=YES;self.statusText=@"Đang kiểm tra kết nối ElevenLabs…";NSUInteger version=++self.requestVersion;[self.tableView reloadData];
+ NSMutableURLRequest *r=[NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://api.elevenlabs.io/v2/voices?page_size=100&voice_type=default&gender=female"]];
+ [r setValue:key forHTTPHeaderField:@"xi-api-key"];NSURLSession *session=lem35Session();
+ [[session dataTaskWithRequest:r completionHandler:^(NSData *data,NSURLResponse *response,NSError *error){
+ NSInteger status=[(NSHTTPURLResponse *)response statusCode];id json=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]:nil;
+ NSArray *voices=[json isKindOfClass:NSDictionary.class]&&[json[@"voices"] isKindOfClass:NSArray.class]?json[@"voices"]:@[];
+ NSMutableArray *allowed=[NSMutableArray array];
+ for(id v in voices){if(![v isKindOfClass:NSDictionary.class])continue;NSDictionary *labels=[v[@"labels"] isKindOfClass:NSDictionary.class]?v[@"labels"]:@{};NSString *gender=[labels[@"gender"] isKindOfClass:NSString.class]?[labels[@"gender"] lowercaseString]:nil;
+ if([v[@"category"] isEqual:@"premade"]&&[gender isEqual:@"female"]&&[v[@"name"] isKindOfClass:NSString.class]&&[v[@"voice_id"] isKindOfClass:NSString.class])[allowed addObject:v];}
+ [session finishTasksAndInvalidate];
+ dispatch_async(dispatch_get_main_queue(),^{if(self.requestVersion!=version)return;self.loading=NO;self.voices=allowed;
+ if(error)self.statusText=[NSString stringWithFormat:@"Lỗi kết nối (%ld). Kiểm tra Internet.",(long)error.code];
+ else if(status==401||status==403)self.statusText=[NSString stringWithFormat:@"HTTP %ld • kiểm tra API Key và quyền Voices Read.",(long)status];
+ else if(status!=200)self.statusText=[NSString stringWithFormat:@"ElevenLabs HTTP %ld.",(long)status];
+ else self.statusText=allowed.count?[NSString stringWithFormat:@"Kết nối thành công • %lu giọng nữ. Khóa giữ trong RAM.",(unsigned long)allowed.count]:@"Kết nối thành công nhưng chưa có giọng nữ mặc định phù hợp.";
+ [self.tableView reloadData];});
+ }] resume];
+}
+- (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)p{
+ [t deselectRowAtIndexPath:p animated:YES];[self.view endEditing:YES];
+ if(p.section==1&&p.row==1){[self loadVoices];return;}
+ if(p.section==1&&p.row==2){self.requestVersion++;self.loading=NO;lem35ElevenKey=nil;lem35VoiceID=nil;lem35VoiceName=nil;self.keyField.text=@"";self.voices=@[];self.statusText=@"Đã xóa khóa.";[t reloadData];return;}
+ if(p.section==2&&p.row<self.voices.count){NSDictionary *v=self.voices[p.row];lem35VoiceID=[v[@"voice_id"] copy];lem35VoiceName=[v[@"name"] copy];[t reloadData];return;}
+ if(p.section==3&&p.row==1){lem35Render(self,0,[self.previewField.text copy]);return;}
+}
+@end
+static void lem35Menu(UIViewController *vc){
+ LEMVoiceStudio *studio=[[LEMVoiceStudio alloc]initWithStyle:UITableViewStyleInsetGrouped];
+ if(vc.navigationController)[vc.navigationController pushViewController:studio animated:YES];
+ else [vc presentViewController:[[UINavigationController alloc]initWithRootViewController:studio] animated:YES completion:nil];
+}
 
 // Hide only the Instant photo tab, never the general camera or media composer.
 static NSString *const LEMHideInstant=@"lem.extras.hideInstant";
@@ -1181,7 +1206,7 @@ static void installInstantTab(void){
  if(p.section==1&&p.row==3){c.textLabel.text=@"Ghost • hạn chế đã xem";c.detailTextLabel.text=ghostReady?@"Thử nghiệm · không bảo đảm ẩn mọi trạng thái":@"Chưa tương thích";c.imageView.image=[UIImage systemImageNamed:@"eye.slash"];UISwitch *sw=[UISwitch new];sw.on=[D() boolForKey:GH];sw.enabled=ghostReady;sw.tag=8;[sw addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];c.accessoryView=sw;c.selectionStyle=UITableViewCellSelectionStyleNone;return c;}
  if(p.section==1&&p.row==4){c.textLabel.text=@"Face ID từng chat";c.detailTextLabel.text=[NSString stringWithFormat:@"%lu khóa · giữ 2 ngón trong chat",(unsigned long)individualLocks().count];c.imageView.image=[UIImage systemImageNamed:@"faceid"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
  if(p.section==2&&p.row==6){c.textLabel.text=@"Ẩn ảnh tức thì";c.detailTextLabel.text=@"Chỉ tab Instant · mở lại Messenger";UISwitch *sw=[UISwitch new];sw.on=[D() boolForKey:LEMHideInstant];sw.tag=35;[sw addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];c.accessoryView=sw;c.selectionStyle=UITableViewCellSelectionStyleNone;return c;}
- if(p.section==2&&p.row==5){c.textLabel.text=@"Giọng AI ElevenLabs Beta 35";c.detailTextLabel.text=@"Whisper offline · ElevenLabs online";c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
+ if(p.section==2&&p.row==5){c.textLabel.text=@"LEM Voice Studio";c.detailTextLabel.text=@"Whisper offline · ElevenLabs online";c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
  if(p.section==2&&p.row==2){c.textLabel.text=@"Gửi thử voice đã chỉnh";c.detailTextLabel.text=nvStyleNames()[nvStyle()];c.imageView.image=[UIImage systemImageNamed:@"waveform"];UISwitch *sw=[UISwitch new];sw.on=[D() boolForKey:NV];sw.enabled=nvPlayReady&&nvSendReady;sw.tag=26;[sw addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];c.accessoryView=sw;c.selectionStyle=UITableViewCellSelectionStyleNone;return c;}
  if(p.section==2&&p.row==4){c.textLabel.text=@"Kiểu giọng";c.detailTextLabel.text=nvStyleNames()[nvStyle()];c.imageView.image=[UIImage systemImageNamed:@"slider.horizontal.3"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
  if(p.section==2&&p.row==3){c.textLabel.text=@"Sao chép log voice";c.detailTextLabel.text=nvAssetState;c.imageView.image=[UIImage systemImageNamed:@"info.circle"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
