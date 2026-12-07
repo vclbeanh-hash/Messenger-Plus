@@ -1,4 +1,4 @@
-name: LEM Mod Beta 30 Render Fix
+name: LEM Mod Beta 31 ARC Crash Fix
 on:
   push:
     branches: [lem-beta2-build]
@@ -19,6 +19,6 @@ jobs:
           otool -L out/LemExtras.dylib
       - uses: actions/upload-artifact@v4
         with:
-          name: LemExtras-Beta30-RenderFix
+          name: LemExtras-Beta31-ARCFix
           path: out/LemExtras.dylib
           if-no-files-found: error
