@@ -1024,6 +1024,26 @@ static void lem35Review(UIViewController *vc,NSURL *source,NSDictionary *fp,NSSt
  [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
  [vc presentViewController:a animated:YES completion:nil];
 }
+static void lem35StartRecognition(UIViewController *vc,NSURL *source,NSDictionary *fp,Class requestClass,BOOL offline){
+ if(!lem35Current(vc,source,fp)||![D() boolForKey:LEM35RecordMode]){lem35ASRBusy=NO;lem35Recognizer=nil;return;}
+ if(!lem35Recognizer.available){lem35ASRBusy=NO;lem35Recognizer=nil;lem35Review(vc,source,fp,nil,@"Dịch vụ nhận dạng tiếng Việt hiện không khả dụng. Kiểm tra mạng và quyền Siri.");return;}
+ SFSpeechURLRecognitionRequest *req=[[requestClass alloc] initWithURL:source];req.requiresOnDeviceRecognition=offline;req.shouldReportPartialResults=YES;
+ __block BOOL done=NO;
+ __block NSString *latest=nil;
+ void (^finish)(NSString *,NSString *)=^(NSString *t,NSString *note){
+ if(done)return;done=YES;[lem35Task cancel];lem35Task=nil;lem35Recognizer=nil;lem35ASRBusy=NO;
+ if([D() boolForKey:LEM35RecordMode])lem35Review(vc,source,fp,t,note);
+ };
+ lem35Task=[lem35Recognizer recognitionTaskWithRequest:req resultHandler:^(SFSpeechRecognitionResult *result,NSError *error){
+ NSString *t=[result.bestTranscription.formattedString copy];BOOL final=result.isFinal;
+ dispatch_async(dispatch_get_main_queue(),^{
+ if(done)return;
+ if(t.length)latest=t;
+ if(final||error)finish(latest,latest.length?@"Kiểm tra lời nhận dạng, rồi chọn giọng.":(error?[NSString stringWithFormat:@"Nhận dạng lỗi (%@ %ld). Nhập lời thủ công.",error.domain,(long)error.code]:@"Không tìm thấy lời nói."));
+ });
+ }];
+ dispatch_after(dispatch_time(DISPATCH_TIME_NOW,45*NSEC_PER_SEC),dispatch_get_main_queue(),^{finish(latest,latest.length?@"Kết quả chưa hoàn chỉnh. Kiểm tra lời trước khi chọn giọng.":@"Nhận dạng quá thời gian.");});
+}
 static void lem35RecordingPreview(UIViewController *vc){
  if(!NSThread.isMainThread||!vc.viewIfLoaded.window||vc.presentedViewController||lem35Busy||lem35ASRBusy)return;
  NSURL *source=nvOwnRecordingURL(vc);NSDictionary *fp=nvFingerprint(source);
@@ -1041,17 +1061,14 @@ static void lem35RecordingPreview(UIViewController *vc){
  if(!lem35Current(vc,source,fp)){lem35ASRBusy=NO;return;}
  if(status!=SFSpeechRecognizerAuthorizationStatusAuthorized){lem35ASRBusy=NO;lem35Review(vc,source,fp,nil,@"Chưa cấp quyền nhận dạng. Nhập lời thủ công.");return;}
  lem35Recognizer=[[recognizerClass alloc] initWithLocale:[[NSLocale alloc] initWithLocaleIdentifier:@"vi-VN"]];
- if(!lem35Recognizer.available||!lem35Recognizer.supportsOnDeviceRecognition){lem35ASRBusy=NO;lem35Recognizer=nil;lem35Review(vc,source,fp,nil,@"Nhận dạng tiếng Việt offline không khả dụng. Nhập lời thủ công.");return;}
- SFSpeechURLRecognitionRequest *req=[[requestClass alloc] initWithURL:source];req.requiresOnDeviceRecognition=YES;req.shouldReportPartialResults=NO;
- __block BOOL done=NO;
- void (^finish)(NSString *,NSString *)=^(NSString *t,NSString *note){
- if(done)return;done=YES;[lem35Task cancel];lem35Task=nil;lem35Recognizer=nil;lem35ASRBusy=NO;lem35Review(vc,source,fp,t,note);
- };
- lem35Task=[lem35Recognizer recognitionTaskWithRequest:req resultHandler:^(SFSpeechRecognitionResult *result,NSError *error){
- NSString *t=[result.bestTranscription.formattedString copy];BOOL final=result.isFinal;
- dispatch_async(dispatch_get_main_queue(),^{if(error||final)finish(t,t.length?@"Kiểm tra văn bản nhận dạng rồi chọn giọng.":@"Không nhận dạng được offline. Nhập lời thủ công.");});
- }];
- dispatch_after(dispatch_time(DISPATCH_TIME_NOW,35*NSEC_PER_SEC),dispatch_get_main_queue(),^{finish(nil,@"Nhận dạng quá thời gian. Nhập lời thủ công.");});
+ if(!lem35Recognizer){lem35ASRBusy=NO;lem35Review(vc,source,fp,nil,@"Không có bộ nhận dạng vi-VN.");return;}
+ if(lem35Recognizer.supportsOnDeviceRecognition&&lem35Recognizer.available){lem35StartRecognition(vc,source,fp,requestClass,YES);return;}
+ if(vc.presentedViewController||!lem35Current(vc,source,fp)){lem35ASRBusy=NO;lem35Recognizer=nil;return;}
+ UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Tự nhận dạng tiếng Việt" message:@"Nhận dạng offline không khả dụng. Nếu đồng ý, bản ghi này có thể được gửi tới dịch vụ nhận dạng của Apple qua Internet. VieNeu vẫn tạo giọng trên máy. Không tự gửi tin nhắn." preferredStyle:UIAlertControllerStyleAlert];
+ [a addAction:[UIAlertAction actionWithTitle:@"Đồng ý nhận dạng qua Apple" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){lem35StartRecognition(vc,source,fp,requestClass,NO);}]];
+ [a addAction:[UIAlertAction actionWithTitle:@"Nhập thủ công" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){lem35ASRBusy=NO;lem35Recognizer=nil;dispatch_async(dispatch_get_main_queue(),^{lem35Review(vc,source,fp,nil,@"Nhập lời rồi chọn giọng.");});}]];
+ [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:^(UIAlertAction *x){lem35ASRBusy=NO;lem35Recognizer=nil;}]];
+ [vc presentViewController:a animated:YES completion:nil];
  });
  }];
 }
