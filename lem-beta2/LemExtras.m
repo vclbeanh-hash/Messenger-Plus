@@ -79,6 +79,7 @@ static void removeGlass(UIView *v){
  if(old&&[v.backgroundColor isEqual:UIColor.clearColor])v.backgroundColor=old;
  objc_setAssociatedObject(v,&kOriginal,nil,1);objc_setAssociatedObject(v,&kTint,nil,1);
  for(CALayer *l in [v.layer.sublayers copy])restoreLayer(l);
+ for(UIView *child in surfaceViews.allObjects)if([child isDescendantOfView:v]){NSNumber *a=objc_getAssociatedObject(child,&kSurfaceAlpha);if(a)child.alpha=a.doubleValue;objc_setAssociatedObject(child,&kSurfaceAlpha,nil,1);}
 }
 static void note(NSString *line){if(surfaceLog.count<90)[surfaceLog addObject:line];}
 static UIView *viewIvar(id owner,const char *name){
@@ -117,15 +118,63 @@ static void scanNearComposer(UIView *v){
  NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;if(now-lastScan<1.5)return;lastScan=now;
  NSUInteger budget=2200;describeTree(v.window,0,&budget);
 }
+// Only inspect the known conversation UI; never read text, images or message data.
+static BOOL fitsBackground(UIView *root,UIView *v){
+ if(!v||v==root||![v isDescendantOfView:root]||!v.superview||v.hidden)return NO;
+ CGRect rect=[v convertRect:v.bounds toView:root];CGFloat w=root.bounds.size.width,h=root.bounds.size.height;
+ return w>0&&h>0&&rect.size.width>=w*.72&&rect.size.height>=h*.65&&rect.size.width<=w+8&&rect.size.height<=h+8;
+}
+static BOOL resizableBackground(UIView *v){
+ if(![v isKindOfClass:UIImageView.class])return NO;
+ UIImage *im=((UIImageView *)v).image;if(!im)return NO;
+ UIEdgeInsets in=im.capInsets;return in.top+in.left+in.bottom+in.right>0;
+}
+static void childLog(UIView *root,UIView *v,NSUInteger depth){
+ if(depth>2)return;
+ for(UIView *c in v.subviews){
+ if([c isKindOfClass:UIVisualEffectView.class])continue;
+ NSString *n=NSStringFromClass(c.class);UIColor *bg=c.backgroundColor;
+ note([NSString stringWithFormat:@"%@ child%lu %@ %.0fx%.0f a%.2f stretch%d",NSStringFromClass(root.class),(unsigned long)depth,n,c.bounds.size.width,c.bounds.size.height,bg?CGColorGetAlpha(bg.CGColor):0,resizableBackground(c)]);
+ if(depth<2)childLog(root,c,depth+1);
+ }
+}
+static UIView *findSurface(UIView *root,UIView *owner,BOOL bubble,NSUInteger depth){
+ if(depth>3)return nil;
+ const char *keysBubble[]={"_innerRoundedBubbleImageView","_bubbleImageView","_messageBackgroundView","_backgroundImageView","_bubbleBackgroundView"};
+ const char *keysInput[]={"_textFieldBackgroundView","_backgroundView","_backgroundImageView","_pillBackgroundView"};
+ const char **keys=bubble?keysBubble:keysInput;NSUInteger count=bubble?5:4;
+ for(NSUInteger i=0;i<count;i++){
+ UIView *c=viewIvar(owner,keys[i]);
+ if(fitsBackground(root,c)&&backgroundOnly(c,0))return c;
+ }
+ for(UIView *c in owner.subviews){
+ if([c isKindOfClass:UIVisualEffectView.class]||[c isKindOfClass:UIControl.class]||[c isKindOfClass:UILabel.class]||[c isKindOfClass:UITextView.class]||[c isKindOfClass:UITextField.class])continue;
+ NSString *n=NSStringFromClass(c.class);
+ BOOL named=[n containsString:@"Background"]||[n containsString:@"Backdrop"]||[n containsString:@"BubbleImage"];
+ // An arbitrary image is not a background: only a stretchable full-size surface qualifies.
+ if(fitsBackground(root,c)&&backgroundOnly(c,0)&&(resizableBackground(c)||(named&&![c isKindOfClass:UIImageView.class])))return c;
+ if(![c isKindOfClass:UIImageView.class]){UIView *hit=findSurface(root,c,bubble,depth+1);if(hit)return hit;}
+ }
+ return nil;
+}
+static void fadeSurface(UIView *v,BOOL bubble){
+ if(!v)return;
+ NSNumber *old=objc_getAssociatedObject(v,&kSurfaceAlpha);
+ if(!old){old=@(v.alpha);objc_setAssociatedObject(v,&kSurfaceAlpha,old,1);}
+ CGFloat desired=old.doubleValue*(bubble?.56:.12);
+ if(fabs(v.alpha-desired)>.001)v.alpha=desired;
+ [surfaceViews addObject:v];[activeGlass addObject:[(bubble?@"bubble:surface:":@"input:surface:") stringByAppendingString:NSStringFromClass(v.class)]];
+}
 static void applyGlass(UIView *v){
  NSString *name=NSStringFromClass(v.class);BOOL bubble=bubbleName(name);
  if(!enabled(bubble)){removeGlass(v);return;}
  if(v.window&&bubble)note([NSString stringWithFormat:@"bubble layout %@ %.0fx%.0f",name,v.bounds.size.width,v.bounds.size.height]);
  if(!v.window||v.hidden||v.bounds.size.width<24||v.bounds.size.height<19||v.bounds.size.height>(bubble?180:100))return;
  for(UIView *p=v.superview;p;p=p.superview)if([p isKindOfClass:UIVisualEffectView.class]||objc_getAssociatedObject(p,&kGlass))return;
+ UIView *surface=findSurface(v,v,bubble,0);if(!surface)childLog(v,v,0);
  if(bubble){
  // Do not cover media, stickers or transparent containers. Only a genuine filled rounded surface qualifies.
- UIColor *bg=v.backgroundColor;BOOL filled=bg&&CGColorGetAlpha(bg.CGColor)>.1;
+ UIColor *bg=v.backgroundColor;BOOL filled=surface!=nil||(bg&&CGColorGetAlpha(bg.CGColor)>.1);
  for(CALayer *l in v.layer.sublayers)if(![l.delegate isKindOfClass:UIView.class]&&!l.contents&&l.frame.size.width>=v.bounds.size.width*.72&&l.frame.size.height>=v.bounds.size.height*.65&&([l isKindOfClass:CAGradientLayer.class]||([l isKindOfClass:CAShapeLayer.class]&&((CAShapeLayer *)l).fillColor)))filled=YES;
  if(!filled&&!objc_getAssociatedObject(v,&kGlass)){note([NSString stringWithFormat:@"bubble skipped: no direct fill %@",name]);return;}
  }
@@ -148,6 +197,7 @@ static void applyGlass(UIView *v){
  }
  fx.frame=v.bounds;fx.layer.cornerRadius=bubble?(v.layer.cornerRadius>1?v.layer.cornerRadius:MIN(v.bounds.size.height*.5,18)):MIN(v.bounds.size.height*.5,30);
  fx.clipsToBounds=YES;
+ if(surface)fadeSurface(surface,bubble);
  cleanLayers(v,bubble);if(!bubble){clearInner(v,v,0);inspectInput(v);scanNearComposer(v);}
  if(v.subviews.firstObject!=fx)[v sendSubviewToBack:fx];
  [activeGlass addObject:name];
@@ -178,14 +228,14 @@ static BOOL viewHook(const char *name){
 }
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)p{
  [t deselectRowAtIndexPath:p animated:YES];if(p.section!=2)return;
- NSString *report=[NSString stringWithFormat:@"LEM Beta 8\\nHook: %@\\nDisplayed: %@\\nSurfaces:\\n%@",[installedGlass componentsJoinedByString:@", "],[[activeGlass allObjects] componentsJoinedByString:@", "],[[surfaceLog array] componentsJoinedByString:@"\\n"]];
+ NSString *report=[NSString stringWithFormat:@"LEM Beta 9\\nHook: %@\\nDisplayed: %@\\nSurfaces:\\n%@",[installedGlass componentsJoinedByString:@", "],[[activeGlass allObjects] componentsJoinedByString:@", "],[[surfaceLog array] componentsJoinedByString:@"\\n"]];
  UIPasteboard.generalPasteboard.string=report;
  UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Đã sao chép" message:@"Gửi nội dung chẩn đoán cho em sau khi mở màn hình chat." preferredStyle:UIAlertControllerStyleAlert];[a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];
 }
 - (void)change:(UISwitch *)sw{
  if(sw.tag==0||sw.tag==2){
  [D() setBool:sw.on forKey:sw.tag==0?G:BG];
- if(!sw.on){for(UIView *v in glassViews.allObjects)removeGlass(v);for(CALayer *l in touchedLayers.allObjects)restoreLayer(l);for(UIView *v in clearedViews.allObjects)restoreInner(v);for(UIView *v in surfaceViews.allObjects){NSNumber *old=objc_getAssociatedObject(v,&kSurfaceAlpha);if(old&&v.alpha==0)v.alpha=old.doubleValue;objc_setAssociatedObject(v,&kSurfaceAlpha,nil,1);}}
+ if(!sw.on){for(UIView *v in glassViews.allObjects)removeGlass(v);for(CALayer *l in touchedLayers.allObjects)restoreLayer(l);for(UIView *v in clearedViews.allObjects)restoreInner(v);for(UIView *v in surfaceViews.allObjects){NSNumber *old=objc_getAssociatedObject(v,&kSurfaceAlpha);if(old)v.alpha=old.doubleValue;objc_setAssociatedObject(v,&kSurfaceAlpha,nil,1);}}
  refresh(self.view.window);return;
  }
  if(!sw.on){[D() setBool:NO forKey:L];return;}
@@ -250,5 +300,5 @@ __attribute__((constructor)) static void install(void){dispatch_async(dispatch_g
  const char *targets[]={"LSComposerTextViewStackView","MSGThreadComposerBarPillView","HCHKitMessagesViews.HCHKitComposerTextView","_TtC19HCHKitMessagesViews22HCHKitComposerTextView","MSGMessageBubbleView","HCHKitUIFoundation.HCHKitUserBubbleGradientView","_TtC18HCHKitUIFoundation28HCHKitUserBubbleGradientView","HCHKitUIFoundation.HCHKitBubbleView","_TtC18HCHKitUIFoundation16HCHKitBubbleView"};
  NSMutableSet *seen=[NSMutableSet new];NSUInteger hits=0;for(NSUInteger i=0;i<sizeof(targets)/sizeof(targets[0]);i++){Class c=objc_getClass(targets[i]);if(!c)continue;NSString *name=NSStringFromClass(c);if([seen containsObject:name])continue;[seen addObject:name];if(viewHook(targets[i])){hits++;[installedGlass addObject:name];}}
  BOOL locked=chatHook("MSGThreadViewController");if(!locked)locked=chatHook("HCHKitChatScreen.HCHKitChatViewController");
- NSLog(@"[LEM Mod Beta8] glass=%lu chat=%d",(unsigned long)hits,locked);
+ NSLog(@"[LEM Mod Beta9] glass=%lu chat=%d",(unsigned long)hits,locked);
  });}
