@@ -1,4 +1,4 @@
-name: LEM Mod Beta 26 Native Voice Effects
+name: LEM Mod Beta 27 Native Voice Probe
 on:
   push:
     branches: [lem-beta2-build]
@@ -19,6 +19,6 @@ jobs:
           otool -L out/LemExtras.dylib
       - uses: actions/upload-artifact@v4
         with:
-          name: LemExtras-Beta26-NativeVoice
+          name: LemExtras-Beta27-NativeVoiceProbe
           path: out/LemExtras.dylib
           if-no-files-found: error
