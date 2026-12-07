@@ -254,7 +254,6 @@ static void fadeSearchField(UITextField *f){
  else{newImage=[renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx){[source drawInRect:(CGRect){CGPointZero,source.size} blendMode:kCGBlendModeNormal alpha:1-strength(SI)];}];newImage=[newImage resizableImageWithCapInsets:source.capInsets resizingMode:source.resizingMode];objc_setAssociatedObject(f,&kSearchImageLevel,level,1);}
  }else newImage=source;
  }
- }
  if(![f.backgroundColor isEqual:newColor])f.backgroundColor=newColor;
  if(f.background!=newImage)f.background=newImage;
  objc_setAssociatedObject(f,&kSearchOriginal,old,1);objc_setAssociatedObject(f,&kSearchApplied,@[newColor,newImage?:nilValue],1);[searchFields addObject:f];
