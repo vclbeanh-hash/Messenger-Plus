@@ -543,7 +543,7 @@ static void LEMAutoReplyTest(UIViewController *controller) {
     NSString *name=LEMGet(row,@"threadName");
     if (![name isKindOfClass:NSString.class]) name=nil;
     NSString *details=[NSString stringWithFormat:@"%@\n\nThử nghiệm một chat riêng, một lần gửi, trong 10 phút. Chỉ phản hồi tin mới khi mở lại Messenger; không lưu đối tượng gửi qua lần tắt hẳn app. Tắt Ghost trước khi bật.",LEMStatus];
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Auto Reply • thử nghiệm Beta 16" message:details preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Auto Reply • thử nghiệm Beta 17" message:details preferredStyle:UIAlertControllerStyleAlert];
     if (!LEMActive && name.length && LEMRequired && ![D() boolForKey:@"lem.extras.ghost.read"]) {
         NSString *title=[NSString stringWithFormat:@"Bật cho %@",name];
         [a addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
@@ -605,13 +605,21 @@ static NSString *uniqueNumeric(id o,NSArray<NSString *> *keys){
 }
 static NSString *individualIdentity(UIViewController *vc){
  @try{
- id model=LEMGet(vc,@"threadModel"),query=LEMGet(vc,@"threadQueryKey"),mailbox=LEMGet(vc,@"mailbox");
- NSString *account=uniqueNumeric(mailbox,@[@"viewerId",@"viewerFbid",@"accountId",@"accountFbid",@"currentUserFbid",@"currentUserId"]);
- NSString *key=uniqueNumeric(query,@[@"threadFbid",@"consistentThreadFbid"]);
- NSString *modelID=uniqueNumeric(model,@[@"consistentThreadFbid",@"threadFbid"]);
- if(!account||!key||(modelID&&![modelID isEqual:key]))return nil;
- return [NSString stringWithFormat:@"%@:%@",account,key];
- }@catch(NSException *e){return nil;}
+ if(!vc)return nil;
+ id query=LEMGet(vc,@"threadQueryKey");
+ if(![query isKindOfClass:NSClassFromString(@"LSThreadQueryKey")]){note(@"lock identity: query unavailable");return nil;}
+ NSString *key=numericGetter(query,@"threadKeyOfThreadsTable");
+ NSString *key2=numericGetter(query,@"threadKey");
+ NSString *account=numericGetter(vc,@"longPressManagerViewerId");
+ NSString *controllerKey=numericGetter(vc,@"longPressManagerThreadKey");
+ if(!key||!account||!key2||![key isEqual:key2]||(controllerKey&&![controllerKey isEqual:key])){note([NSString stringWithFormat:@"lock identity: account=%d key=%d keyMatch=%d controllerMatch=%d",account!=nil,key!=nil,[key isEqual:key2],!controllerKey||[controllerKey isEqual:key]]);return nil;}
+ SEL mailboxSel=NSSelectorFromString(@"mailboxType");
+ if(!LEMSignature(query,mailboxSel,0,'i',"")){note(@"lock identity: mailbox type unavailable");return nil;}
+ int mailboxType=((int(*)(id,SEL))objc_msgSend)(query,mailboxSel);
+ if(mailboxType<0){note(@"lock identity: mailbox type invalid");return nil;}
+ [activeGlass addObject:@"lock:verifiedThreadKey"];note(@"lock identity: verified account + mailbox type + threadKey");
+ return [NSString stringWithFormat:@"%@:%d:%@",account,mailboxType,key];
+ }@catch(NSException *e){note(@"lock identity: incompatible getter");return nil;}
 }
 static NSArray *individualLocks(void){return [D() arrayForKey:PL]?:@[];}
 static BOOL requiresChatLock(UIViewController *vc){
@@ -631,7 +639,7 @@ static void changeIndividual(id owner,SEL cmd,UILongPressGestureRecognizer *g){
  [a addAction:[UIAlertAction actionWithTitle:@"Xác nhận Face ID" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
  LAContext *ctx=[LAContext new];if(![ctx canEvaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics error:nil]||ctx.biometryType!=LABiometryTypeFaceID)return;
  [ctx evaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics localizedReason:@"Thay đổi khóa riêng cuộc trò chuyện" reply:^(BOOL ok,NSError *error){dispatch_async(dispatch_get_main_queue(),^{UIViewController *v=w;if(!ok||!v.view.window||![[individualIdentity(v) copy] isEqual:key])return;
- NSMutableArray *m=[individualLocks() mutableCopy];if(locked)[m removeObject:key];else if(![m containsObject:key])[m addObject:key];[D() setObject:m forKey:PL];});}];
+ NSMutableArray *m=[individualLocks() mutableCopy];if(locked)[m removeObject:key];else if(![m containsObject:key])[m addObject:key];[D() setObject:m forKey:PL];UIAlertController *done=[UIAlertController alertControllerWithTitle:locked?@"Đã bỏ khóa":@"Đã bật khóa chat" message:locked?@"Cuộc chat này sẽ không yêu cầu Face ID riêng nữa.":@"Thoát chat và mở lại để kiểm tra Face ID. Khóa chỉ áp dụng màn hình chat trên máy này." preferredStyle:UIAlertControllerStyleAlert];[done addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];if(!v.presentedViewController)[v presentViewController:done animated:YES completion:nil];});}];
  }]];
  [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];[vc presentViewController:a animated:YES completion:nil];
 }
@@ -689,7 +697,7 @@ static void resetIndividual(UIViewController *vc){
  if(p.section==1&&p.row==4){resetIndividual(self);return;}
  if(p.section==2){if(p.row==0)editReply(self);else if(p.row==1)showNotes(self);else if(p.row==3)LEMAutoReplyTest(self);return;}
  if(p.section!=3||p.row!=1)return;
- NSString *report=[NSString stringWithFormat:@"LEM Beta 16 Privacy\\nHook: %@\\nDisplayed: %@\\nSurfaces:\\n%@",[installedGlass componentsJoinedByString:@", "],[[activeGlass allObjects] componentsJoinedByString:@", "],[[surfaceLog array] componentsJoinedByString:@"\\n"]];
+ NSString *report=[NSString stringWithFormat:@"LEM Beta 17 Face ID\\nHook: %@\\nDisplayed: %@\\nSurfaces:\\n%@",[installedGlass componentsJoinedByString:@", "],[[activeGlass allObjects] componentsJoinedByString:@", "],[[surfaceLog array] componentsJoinedByString:@"\\n"]];
  UIPasteboard.generalPasteboard.string=report;
  UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Đã sao chép" message:@"Gửi nội dung chẩn đoán cho em sau khi mở màn hình chat." preferredStyle:UIAlertControllerStyleAlert];[a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];
 }
@@ -769,5 +777,5 @@ __attribute__((constructor)) static void install(void){dispatch_async(dispatch_g
  NSMutableSet *seen=[NSMutableSet new];NSUInteger hits=0;for(NSUInteger i=0;i<sizeof(targets)/sizeof(targets[0]);i++){Class c=objc_getClass(targets[i]);if(!c)continue;NSString *name=NSStringFromClass(c);if([seen containsObject:name])continue;[seen addObject:name];if(viewHook(targets[i])){hits++;[installedGlass addObject:name];}}
  [D() setBool:NO forKey:Enabled];installPymk();installGhost();
  BOOL locked=chatHook("MSGThreadViewController");if(!locked)locked=chatHook("HCHKitChatScreen.HCHKitChatViewController");
- NSLog(@"[LEM Mod Beta16Privacy] glass=%lu chat=%d",(unsigned long)hits,locked);
+ NSLog(@"[LEM Mod Beta17FaceID] glass=%lu chat=%d",(unsigned long)hits,locked);
  });}
