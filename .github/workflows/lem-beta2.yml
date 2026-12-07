@@ -22,7 +22,10 @@ jobs:
           git clone https://github.com/mmorise/World.git /tmp/world
           git -C /tmp/world checkout 13afdd6df75efb85c0c90ab15a3e65014fffd04c
           clang++ -std=c++17 -O2 -DLEM_WORLD_TEST -I/tmp/world/src lem-beta2/LemWorld.cpp /tmp/world/src/*.cpp -o /tmp/world-test
-          /tmp/world-test
+          say -o /tmp/lem-fixture.aiff "This is a synthetic voice effect test."
+          afconvert -f WAVE -d LEI16@16000 -c 1 /tmp/lem-fixture.aiff /tmp/lem-fixture.wav
+          python3 -c 'import wave,struct,array; w=wave.open("/tmp/lem-fixture.wav"); assert w.getframerate()==16000 and w.getnchannels()==1 and w.getsampwidth()==2; x=array.array("h",w.readframes(w.getnframes())); open("/tmp/lem-fixture.f32","wb").write(array.array("f",(v/32768 for v in x)).tobytes())'
+          /tmp/world-test /tmp/lem-fixture.f32
           mkdir -p /tmp/world-objects out
           SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
           for f in /tmp/world/src/*.cpp lem-beta2/LemWorld.cpp; do
