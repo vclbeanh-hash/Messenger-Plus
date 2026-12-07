@@ -949,10 +949,16 @@ static void lem35Render(UIViewController *vc, NSInteger region, NSString *text){
   NSString *root=[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Frameworks/LEMNeural35"];
   NSString *bridge=[root stringByAppendingPathComponent:@"liblem_neural35.dylib"];
   NSString *g2p=[root stringByAppendingPathComponent:@"libsea_g2p_rs.dylib"];
-  void *h=dlopen(bridge.fileSystemRepresentation,RTLD_NOW|RTLD_LOCAL);
+  NSFileManager *fm=NSFileManager.defaultManager;
+  BOOL hasBridge=[fm isReadableFileAtPath:bridge],hasG2P=[fm isReadableFileAtPath:g2p],hasModel=[fm isReadableFileAtPath:[root stringByAppendingPathComponent:@"vieneu-v3-turbo-q8_0.gguf"]];
+  dlerror();
+  void *h=hasBridge?dlopen(bridge.fileSystemRepresentation,RTLD_NOW|RTLD_LOCAL):NULL;
+  const char *loadError=h?NULL:dlerror();
+  NSString *reason=!hasBridge?@"Thiếu Frameworks/LEMNeural35/liblem_neural35.dylib":(loadError?[NSString stringWithUTF8String:loadError]:@"");
   int (*synth)(const char *,const char *,int,const char *,LEM35Audio *)=h?dlsym(h,"lem_neural_synthesize"):NULL;
   void (*releaseAudio)(LEM35Audio *)=h?dlsym(h,"lem_neural_free"):NULL;
-  LEM35Audio audio={0}; int rc=99; NSData *wav=nil;
+  if(h&&(!synth||!releaseAudio))reason=@"Bridge đã nạp nhưng thiếu symbol lem_neural_synthesize hoặc lem_neural_free.";
+  LEM35Audio audio={0}; int rc=!hasBridge?90:(!h?91:(!synth||!releaseAudio?92:99)); NSData *wav=nil;
   if(synth&&releaseAudio){
    rc=synth(root.fileSystemRepresentation,g2p.fileSystemRepresentation,(int)region,text.UTF8String,&audio);
    if(!rc&&audio.mono&&audio.frames<=48000*60&&audio.sample_rate==48000){
@@ -966,7 +972,7 @@ static void lem35Render(UIViewController *vc, NSInteger region, NSString *text){
   }
   dispatch_async(dispatch_get_main_queue(), ^{
    lem35Busy=NO;
-   if(!wav){lem35Notice(vc,[NSString stringWithFormat:@"Chưa tạo được giọng (mã %d). Kiểm tra tài nguyên AI.",rc]);return;}
+   if(!wav){lem35Notice(vc,[NSString stringWithFormat:@"Mã %d\nBridge: %@ • G2P: %@ • Model: %@\n%@",rc,hasBridge?@"Có":@"Thiếu",hasG2P?@"Có":@"Thiếu",hasModel?@"Có":@"Thiếu",reason]);return;}
    NSError *err=nil;lem35Player=[[AVAudioPlayer alloc] initWithData:wav error:&err];
    if(!lem35Player||![lem35Player play])lem35Notice(vc,@"Không phát được bản nghe thử.");
   });
