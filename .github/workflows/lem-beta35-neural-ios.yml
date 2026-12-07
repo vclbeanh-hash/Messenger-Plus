@@ -62,7 +62,7 @@ jobs:
           xcrun otool -L "$LIB" | tee out/dependencies.txt
           xcrun nm -gU "$LIB" | grep '_lem_neural_synthesize'
           grep -qi 'platform IOS' out/platform.txt
-          lipo -verify_arch arm64 "$LIB"
+          xcrun lipo "$LIB" -verify_arch arm64
       - uses: actions/upload-artifact@v4
         with:
           name: LEM-Beta35-Neural-iOS-Bridge
