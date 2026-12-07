@@ -7,6 +7,7 @@
 @end
 static NSString *const G=@"lem.extras.glass", *const L=@"lem.extras.lockBeta3";
 static char kGlass,kOriginal,kShield,kContext;
+static NSMutableSet<NSString *> *activeGlass; static NSMutableArray<NSString *> *installedGlass;
 static NSUserDefaults *D(void){return NSUserDefaults.standardUserDefaults;}
 static BOOL installIMP(Class c,SEL sel,IMP newIMP,Method m){
  if(!c||!m||!newIMP)return NO;
@@ -21,6 +22,7 @@ static void applyGlass(UIView *v){
   return;
  }
  if(v.bounds.size.width<35||v.bounds.size.height<22||v.bounds.size.height>220)return;
+ NSString *name=NSStringFromClass(v.class); BOOL header=[name containsString:@"Header"]||[name containsString:@"NavigationBar"]; BOOL pill=[name containsString:@"Pill"]||[name containsString:@"Search"]||[name containsString:@"TabBar"]||[name containsString:@"RedesignInput"]||[name containsString:@"TextViewStack"]; if(!header&&!pill)return;
  for(UIView *p=v.superview;p;p=p.superview)if([p isKindOfClass:UIVisualEffectView.class]||objc_getAssociatedObject(p,&kGlass))return;
  Class cls=objc_getClass("UIGlassEffect");if(!cls||![(id)cls respondsToSelector:@selector(effectWithStyle:)])return;
  if(!fx){
@@ -30,10 +32,11 @@ static void applyGlass(UIView *v){
  }
  UIColor *bg=v.backgroundColor;
  if(bg&&CGColorGetAlpha(bg.CGColor)>.01){objc_setAssociatedObject(v,&kOriginal,bg,1);v.backgroundColor=UIColor.clearColor;}
- fx.frame=v.bounds;
- NSString *name=NSStringFromClass(v.class);
- BOOL pill=[name containsString:@"Pill"]||[name containsString:@"Search"]||[name containsString:@"TabBar"];
- fx.layer.cornerRadius=pill?MIN(v.bounds.size.height*.5,30):MAX(0,v.layer.cornerRadius);
+ CGRect rect=v.bounds;
+ if(header && rect.size.width>250)rect=CGRectInset(rect,10,3);
+ fx.frame=rect;
+ fx.layer.cornerRadius=MIN(rect.size.height*.5,30);
+ [activeGlass addObject:name];
  fx.clipsToBounds=YES;
  if(v.subviews.firstObject!=fx)[v sendSubviewToBack:fx];
 }
@@ -45,17 +48,25 @@ static BOOL viewHook(const char *name){
 @interface LEMModController : UITableViewController
 @end
 @implementation LEMModController
-- (void)viewDidLoad{[super viewDidLoad];self.title=@"LEM Mod";self.tableView.allowsSelection=NO;self.tableView.backgroundColor=UIColor.systemGroupedBackgroundColor;}
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView{return 2;}
+- (void)viewDidLoad{[super viewDidLoad];self.title=@"LEM Mod";self.tableView.allowsSelection=YES;self.tableView.backgroundColor=UIColor.systemGroupedBackgroundColor;}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView{return 3;}
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s{return 1;}
-- (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s{return s==0?@"GIAO DIỆN":@"BẢO MẬT";}
-- (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s{return s==0?@"Kính native cho các thanh hỗ trợ. Mở lại màn hình để áp dụng. Không đổi màu bong bóng chat.":@"Khóa màn hình chat thử nghiệm; không khóa riêng từng người, không thay thế bảo mật của Messenger.";}
+- (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s{return s==0?@"GIAO DIỆN":s==1?@"BẢO MẬT":@"CHẨN ĐOÁN";}
+- (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s{return s==0?@"Kính native cho các thanh hỗ trợ. Mở lại màn hình để áp dụng. Không đổi màu bong bóng chat.":s==1?@"Khóa màn hình chat thử nghiệm; không khóa riêng từng người, không thay thế bảo mật của Messenger.":@"Chỉ ghi tên lớp giao diện, không ghi nội dung tin nhắn."}
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)p{
  UITableViewCell *c=[[UITableViewCell alloc]initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+ if(p.section==2){c.textLabel.text=@"Sao chép chẩn đoán kính";c.detailTextLabel.text=[NSString stringWithFormat:@"%lu lớp đã hiển thị",(unsigned long)activeGlass.count];c.imageView.image=[UIImage systemImageNamed:@"doc.on.doc"];c.accessoryType=UITableViewCellAccessoryDisclosureIndicator;return c;}
+ c.selectionStyle=UITableViewCellSelectionStyleNone;
  c.textLabel.text=p.section==0?@"Liquid Glass":@"Khóa chat Face ID";
  c.detailTextLabel.text=p.section==0?@"Kính trong suốt · kiểu ChatGPT":@"Giữ nguyên cơ chế Beta 3";
  c.imageView.image=[UIImage systemImageNamed:p.section==0?@"sparkles":@"faceid"];
  UISwitch *sw=[UISwitch new];sw.on=[D() boolForKey:p.section==0?G:L];sw.tag=p.section;[sw addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];c.accessoryView=sw;return c;
+}
+- (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)p{
+ [t deselectRowAtIndexPath:p animated:YES];if(p.section!=2)return;
+ NSString *report=[NSString stringWithFormat:@"LEM Beta 5\\nHook: %@\\nDisplayed: %@",[installedGlass componentsJoinedByString:@", "],[[activeGlass allObjects] componentsJoinedByString:@", "]];
+ UIPasteboard.generalPasteboard.string=report;
+ UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Đã sao chép" message:@"Gửi nội dung chẩn đoán cho em sau khi mở màn hình chat." preferredStyle:UIAlertControllerStyleAlert];[a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];
 }
 - (void)change:(UISwitch *)sw{
  if(sw.tag==0){[D() setBool:sw.on forKey:G];refresh(self.view.window);return;}
@@ -117,8 +128,9 @@ static BOOL chatHook(const char *name){
 __attribute__((constructor)) static void install(void){dispatch_async(dispatch_get_main_queue(), ^{
  [D() removeObjectForKey:@"lem.extras.bubble"];
  menuHook();
- const char *targets[]={"MSGThreadComposerBarPillView","LSComposerTopSheetPopoverBackgroundView","HCHKitChatScreen.HCHKitChatComposerBackdropView","HCHKitChatScreen.HCHKitChatHeaderBackdrop","MDSModernTabBarView","MDSAdaptiveNavigationBarView.MDSAdaptiveNavigationBarView","MDSNavigationBarView","MDSSearchBar","MSGUniversalUISearchBar","MSGInboxUnitPositionSearchBar"};
- NSUInteger hits=0;for(NSUInteger i=0;i<sizeof(targets)/sizeof(targets[0]);i++)if(viewHook(targets[i]))hits++;
+ activeGlass=[NSMutableSet new];installedGlass=[NSMutableArray new];
+ const char *targets[]={"MSGThreadComposerBarPillView","MSGComposerRedesignInputView","MSGComposerRedesignInputView.MSGComposerRedesignInputView","_TtC28MSGComposerRedesignInputView28MSGComposerRedesignInputView","LSComposerTextViewStackView","HCHKitChatScreen.HCHKitChatHeaderBackdrop","_TtC16HCHKitChatScreen24HCHKitChatHeaderBackdrop","MDSModernTabBarView","_TtC25MDSModernTabBarControllerP33_FF8A878FF287F83C7E179014D5C6657519MDSModernTabBarView","MDSAdaptiveNavigationBarView.MDSAdaptiveNavigationBarView","MDSNavigationBarView","MDSSearchBar","MSGUniversalUISearchBar","MSGInboxUnitPositionSearchBar"};
+ NSMutableSet *seen=[NSMutableSet new];NSUInteger hits=0;for(NSUInteger i=0;i<sizeof(targets)/sizeof(targets[0]);i++){Class c=objc_getClass(targets[i]);if(!c)continue;NSString *name=NSStringFromClass(c);if([seen containsObject:name])continue;[seen addObject:name];if(viewHook(targets[i])){hits++;[installedGlass addObject:name];}}
  BOOL locked=chatHook("MSGThreadViewController");if(!locked)locked=chatHook("HCHKitChatScreen.HCHKitChatViewController");
- NSLog(@"[LEM Mod Beta4] glass=%lu chat=%d",(unsigned long)hits,locked);
+ NSLog(@"[LEM Mod Beta5] glass=%lu chat=%d",(unsigned long)hits,locked);
  });}
