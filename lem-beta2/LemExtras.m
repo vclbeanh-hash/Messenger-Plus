@@ -206,77 +206,85 @@ static UITextField *findSearchField(UIView *v,NSUInteger depth){
  if([v isKindOfClass:UITextField.class]&&v.bounds.size.width>=110&&v.bounds.size.height>=24&&v.bounds.size.height<=75)return (UITextField *)v;
  for(UIView *c in v.subviews){UITextField *f=findSearchField(c,depth+1);if(f)return f;}return nil;
 }
-static UIView *findSearchSurface(UIView *root,UIView *p,NSUInteger depth){
+// Search: exactly one owner and one glass view, fitted to the actual field background.
+static BOOL hasNativeGlass(UIView *v, UIVisualEffectView *ours, NSUInteger depth){
+ if(!v||depth>6||v.hidden||v.alpha<.02||v==ours)return NO;
+ if([v isKindOfClass:UIVisualEffectView.class]){
+ UIVisualEffect *effect=((UIVisualEffectView *)v).effect;
+ if(effect&&[NSStringFromClass(effect.class) containsString:@"GlassEffect"])return YES;
+ }
+ for(UIView *c in v.subviews)if(hasNativeGlass(c,ours,depth+1))return YES;
+ return NO;
+}
+static UIView *exactFieldBacking(UITextField *field,UIView *v,NSUInteger depth){
  if(depth>5)return nil;
- for(UIView *c in p.subviews){
- if(c.hidden||[c isKindOfClass:UIVisualEffectView.class]||[c isKindOfClass:UILabel.class]||[c isKindOfClass:UITextField.class])continue;
- NSString *n=NSStringFromClass(c.class);CGFloat w=c.bounds.size.width,h=c.bounds.size.height;
- BOOL named=[n containsString:@"Background"]||[n containsString:@"Backdrop"];
- BOOL shape=c.layer.cornerRadius>=h*.28&&h>=26&&h<=68;
- if(w>=root.bounds.size.width*.65&&h>=26&&h<=68&&backgroundOnly(c,0)&&(named||shape||resizableBackground(c)))return c;
- if(![c isKindOfClass:UIImageView.class]){UIView *hit=findSearchSurface(root,c,depth+1);if(hit)return hit;}
- }return nil;
-}
-static void fadeSearchSurface(UIView *surface,CGFloat factor){
- if(!surface)return;
- NSNumber *old=objc_getAssociatedObject(surface,&kSurfaceAlpha);if(!old){old=@(surface.alpha);objc_setAssociatedObject(surface,&kSurfaceAlpha,old,1);}
- CGFloat target=old.doubleValue*factor;if(fabs(surface.alpha-target)>.001)surface.alpha=target;
- [surfaceViews addObject:surface];[activeGlass addObject:[@"search:surface:" stringByAppendingString:NSStringFromClass(surface.class)]];
-}
-static void fadeFieldBackings(UITextField *field,UIView *v,NSUInteger depth){
- if(depth>4)return;
  for(UIView *c in v.subviews){
  if([c isKindOfClass:UIVisualEffectView.class]||[c isKindOfClass:UIControl.class]||[c isKindOfClass:UILabel.class])continue;
  NSString *n=NSStringFromClass(c.class);
- BOOL named=[n containsString:@"Background"]||[n containsString:@"Backdrop"];
- if(named&&c.bounds.size.width>=field.bounds.size.width*.75&&c.bounds.size.height>=field.bounds.size.height*.70&&backgroundOnly(c,0)){
- fadeSearchSurface(c,1-strength(SI));continue;
+ if(([n isEqual:@"_UITextFieldImageBackgroundView"]||[n isEqual:@"_UITextFieldBackgroundView"])&&c.bounds.size.width>=field.bounds.size.width*.75&&c.bounds.size.height>=field.bounds.size.height*.65&&backgroundOnly(c,0))return c;
+ if(![c isKindOfClass:UIImageView.class]){UIView *hit=exactFieldBacking(field,c,depth+1);if(hit)return hit;}
+ }return nil;
+}
+static void hideSearchBacking(UIView *v){
+ if(!v)return;
+ if(!objc_getAssociatedObject(v,&kSurfaceAlpha))objc_setAssociatedObject(v,&kSurfaceAlpha,@(v.alpha),1);
+ if(v.alpha!=0)v.alpha=0;
+ [surfaceViews addObject:v];
+ [activeGlass addObject:[@"search:hiddenBacking:" stringByAppendingString:NSStringFromClass(v.class)]];
+}
+static void hideOuterSearchBacking(UIView *root,UIView *v,UITextField *field,NSUInteger depth){
+ if(depth>5)return;
+ for(UIView *c in v.subviews){
+ if(c==field||[c isKindOfClass:UIVisualEffectView.class])continue;
+ if([field isDescendantOfView:c]){hideOuterSearchBacking(root,c,field,depth+1);continue;}
+ NSString *n=NSStringFromClass(c.class);
+ if([n isEqual:@"UISearchBarBackground"]&&backgroundOnly(c,0)&&c.bounds.size.width>=field.bounds.size.width*.75){
+ hideSearchBacking(c);continue;
  }
- if(![c isKindOfClass:UIImageView.class])fadeFieldBackings(field,c,depth+1);
+ if(![c isKindOfClass:UIControl.class]&&![c isKindOfClass:UILabel.class]&&![c isKindOfClass:UIImageView.class])hideOuterSearchBacking(root,c,field,depth+1);
  }
 }
-static void fadeSearchField(UITextField *f){
- id nilValue=NSNull.null;
+static void clearSearchField(UITextField *f){
+ id null=NSNull.null;
  NSArray *old=objc_getAssociatedObject(f,&kSearchOriginal),*last=objc_getAssociatedObject(f,&kSearchApplied);
- id currentColor=f.backgroundColor?:nilValue,currentImage=f.background?:nilValue;
- if(!old)old=@[currentColor,currentImage];
- else if(last){old=@[([currentColor isEqual:last[0]]?old[0]:currentColor),(currentImage==last[1]?old[1]:currentImage)];}
- UIColor *base=old[0]==nilValue?nil:old[0];
- UIColor *newColor=base?[base colorWithAlphaComponent:CGColorGetAlpha(base.CGColor)*(1-strength(SI))]:UIColor.clearColor;
- UIImage *newImage=nil;
- if(old[1]!=nilValue){
- // Replace only the field background image, never the text or search icon.
- UIImage *source=old[1];
- if(source.size.width>0&&source.size.height>0&&source.size.width<2048&&source.size.height<2048){
- UIGraphicsImageRenderer *renderer=[[UIGraphicsImageRenderer alloc]initWithSize:source.size];
- NSNumber *level=@([D() doubleForKey:SI]);static char kSearchImageLevel;
- if(last&&[objc_getAssociatedObject(f,&kSearchImageLevel) isEqual:level]&&currentImage==last[1]&&last[1]!=nilValue)newImage=last[1];
- else{newImage=[renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx){[source drawInRect:(CGRect){CGPointZero,source.size} blendMode:kCGBlendModeNormal alpha:1-strength(SI)];}];newImage=[newImage resizableImageWithCapInsets:source.capInsets resizingMode:source.resizingMode];objc_setAssociatedObject(f,&kSearchImageLevel,level,1);}
- }else newImage=source;
- }
- if(![f.backgroundColor isEqual:newColor])f.backgroundColor=newColor;
- if(f.background!=newImage)f.background=newImage;
- objc_setAssociatedObject(f,&kSearchOriginal,old,1);objc_setAssociatedObject(f,&kSearchApplied,@[newColor,newImage?:nilValue],1);[searchFields addObject:f];
- fadeFieldBackings(f,f,0);[activeGlass addObject:@"search:actualTextField"];
+ id color=f.backgroundColor?:null,image=f.background?:null;
+ if(!old)old=@[color,image];
+ else if(last)old=@[([color isEqual:last[0]]?old[0]:color),(image==last[1]?old[1]:image)];
+ if(![f.backgroundColor isEqual:UIColor.clearColor])f.backgroundColor=UIColor.clearColor;
+ if(f.background)f.background=nil;
+ objc_setAssociatedObject(f,&kSearchOriginal,old,1);
+ objc_setAssociatedObject(f,&kSearchApplied,@[UIColor.clearColor,null],1);
+ [searchFields addObject:f];
 }
 static void applySearch(UIView *v){
- if(![D() boolForKey:SG]){removeGlass(v);return;}
- if(!v.window||v.hidden||v.bounds.size.width<130||v.bounds.size.height<27||v.bounds.size.height>100)return;
- for(UIView *p=v.superview;p;p=p.superview)if(objc_getAssociatedObject(p,&kGlass)||[p isKindOfClass:UIVisualEffectView.class]){removeGlass(v);return;}
- UITextField *field=findSearchField(v,0);UIView *surface=findSearchSurface(v,v,0);
- if(!field&&[surface isKindOfClass:UIView.class]&&[NSStringFromClass(surface.class) isEqual:@"UISearchBarBackground"]){childLog(v,v,0);return;}
- UIColor *bg=v.backgroundColor;CGFloat h=v.bounds.size.height;
- BOOL rootShape=h<=65&&v.layer.cornerRadius>=h*.28&&bg&&CGColorGetAlpha(bg.CGColor)>.1;
  UIVisualEffectView *fx=objc_getAssociatedObject(v,&kGlass);
- if(!field&&!surface&&!rootShape&&!fx){childLog(v,v,0);return;}
+ if(![D() boolForKey:SG]){if(fx)removeGlass(v);return;}
+ if(!v.window||v.hidden||v.bounds.size.width<130||v.bounds.size.height<27||v.bounds.size.height>100){if(fx)removeGlass(v);return;}
+ // Do not install nested effects even if several search wrappers receive layoutSubviews.
+ for(UIView *p=v.superview;p;p=p.superview)if(searchName(NSStringFromClass(p.class))&&p.bounds.size.width>=130&&p.bounds.size.height>=27&&p.bounds.size.height<=100){if(fx)removeGlass(v);return;}
+ UITextField *field=findSearchField(v,0);
+ if(!field||!field.superview){if(fx)removeGlass(v);childLog(v,v,0);return;}
+ if(hasNativeGlass(v,fx,0)){if(fx)removeGlass(v);[activeGlass addObject:@"search:nativeGlassRetained"];return;}
+ UIView *backing=exactFieldBacking(field,field,0);
+ UIView *parent=field.superview;
+ CGRect rect=backing?[backing convertRect:backing.bounds toView:parent]:[field convertRect:field.bounds toView:parent];
+ if(rect.size.width<110||rect.size.height<24||rect.size.height>75){if(fx)removeGlass(v);return;}
  Class cls=objc_getClass("UIGlassEffect");if(!cls||![(id)cls respondsToSelector:@selector(effectWithStyle:)])return;
- if(!fx){UIVisualEffect *effect=[(id)cls effectWithStyle:1];if(!effect)return;
- fx=[[UIVisualEffectView alloc]initWithEffect:effect];fx.userInteractionEnabled=NO;fx.accessibilityElementsHidden=YES;[v insertSubview:fx atIndex:0];objc_setAssociatedObject(v,&kGlass,fx,1);[glassViews addObject:v];}
- if(field){fx.frame=[field convertRect:field.bounds toView:v];fadeSearchField(field);
- if(surface&&![field isDescendantOfView:surface]&&![surface isDescendantOfView:field])fadeSearchSurface(surface,0);
- }else if(surface){fx.frame=[surface convertRect:surface.bounds toView:v];fadeSearchSurface(surface,1-strength(SI));}
- else{fx.frame=v.bounds;if(rootShape){objc_setAssociatedObject(v,&kOriginal,bg,1);v.backgroundColor=UIColor.clearColor;}}
- fx.layer.cornerRadius=MIN(fx.bounds.size.height*.5,30);fx.clipsToBounds=YES;if(v.subviews.firstObject!=fx)[v sendSubviewToBack:fx];[activeGlass addObject:NSStringFromClass(v.class)];
+ UIColor *tint=[[UIColor secondarySystemBackgroundColor] colorWithAlphaComponent:(1-strength(SI))*.55];
+ UIColor *last=objc_getAssociatedObject(v,&kTint);
+ if(!fx||![last isEqual:tint]){
+ UIVisualEffect *effect=[(id)cls effectWithStyle:1];if(!effect)return;
+ if([(id)effect respondsToSelector:@selector(setTintColor:)])[(id)effect setTintColor:tint];
+ if(!fx){fx=[[UIVisualEffectView alloc]initWithEffect:effect];fx.userInteractionEnabled=NO;fx.accessibilityElementsHidden=YES;objc_setAssociatedObject(v,&kGlass,fx,1);[glassViews addObject:v];}
+ else fx.effect=effect;
+ objc_setAssociatedObject(v,&kTint,tint,1);
+ }
+ if(fx.superview!=parent){[fx removeFromSuperview];[parent insertSubview:fx belowSubview:field];}
+ else{NSUInteger fi=[parent.subviews indexOfObjectIdenticalTo:field],gi=[parent.subviews indexOfObjectIdenticalTo:fx];if(gi>fi)[parent insertSubview:fx belowSubview:field];}
+ fx.frame=rect;fx.layer.cornerRadius=MIN(rect.size.height*.5,30);fx.clipsToBounds=YES;
+ clearSearchField(field);if(backing)hideSearchBacking(backing);
+ hideOuterSearchBacking(v,v,field,0);
+ [activeGlass addObject:@"search:singleGlass"];[activeGlass addObject:NSStringFromClass(v.class)];
 }
 static void applyGlass(UIView *v){
  NSString *name=NSStringFromClass(v.class);if(searchName(name)){applySearch(v);return;}BOOL bubble=bubbleName(name);
@@ -364,7 +372,7 @@ static BOOL viewHook(const char *name){
  [a addAction:[UIAlertAction actionWithTitle:@"Mặc định mới" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[self applyPreset:NO];}]];
  [a addAction:[UIAlertAction actionWithTitle:@"Mức Beta 10" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[self applyPreset:YES];}]];
  [a addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];return;}if(p.section!=2)return;
- NSString *report=[NSString stringWithFormat:@"LEM Beta 12\\nHook: %@\\nDisplayed: %@\\nSurfaces:\\n%@",[installedGlass componentsJoinedByString:@", "],[[activeGlass allObjects] componentsJoinedByString:@", "],[[surfaceLog array] componentsJoinedByString:@"\\n"]];
+ NSString *report=[NSString stringWithFormat:@"LEM Beta 13\\nHook: %@\\nDisplayed: %@\\nSurfaces:\\n%@",[installedGlass componentsJoinedByString:@", "],[[activeGlass allObjects] componentsJoinedByString:@", "],[[surfaceLog array] componentsJoinedByString:@"\\n"]];
  UIPasteboard.generalPasteboard.string=report;
  UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Đã sao chép" message:@"Gửi nội dung chẩn đoán cho em sau khi mở màn hình chat." preferredStyle:UIAlertControllerStyleAlert];[a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];
 }
@@ -433,8 +441,8 @@ __attribute__((constructor)) static void install(void){dispatch_async(dispatch_g
  [D() removeObjectForKey:@"lem.extras.bubble"];
  menuHook();
  [D() registerDefaults:@{BG:@YES,SG:@YES,IN:@95,BI:@65,SI:@85}];activeGlass=[NSMutableSet new];installedGlass=[NSMutableArray new];clearedViews=[NSHashTable weakObjectsHashTable];touchedLayers=[NSHashTable weakObjectsHashTable];glassViews=[NSHashTable weakObjectsHashTable];surfaceViews=[NSHashTable weakObjectsHashTable];searchFields=[NSHashTable weakObjectsHashTable];clippedBackgrounds=[NSHashTable weakObjectsHashTable];surfaceLog=[NSMutableOrderedSet new];
- const char *targets[]={"LSComposerTextViewStackView","MSGThreadComposerBarPillView","HCHKitMessagesViews.HCHKitComposerTextView","_TtC19HCHKitMessagesViews22HCHKitComposerTextView","MSGMessageBubbleView","HCHKitUIFoundation.HCHKitUserBubbleGradientView","_TtC18HCHKitUIFoundation28HCHKitUserBubbleGradientView","HCHKitUIFoundation.HCHKitBubbleView","_TtC18HCHKitUIFoundation16HCHKitBubbleView","MDSSearchBar","MSGUniversalUISearchBar","MSGUniversalUISwiftSearchBar","_TtC28MSGUniversalUISwiftSearchBar28MSGUniversalUISwiftSearchBar","MSGInboxUnitPositionSearchBar","LSSearchContainerView","HCHKitConnectorsViews.HCHKitConnectorSearchFieldView","MSGAskMetaAISearchBarButton.MSGAskMetaAISearchBarButton"};
+ const char *targets[]={"LSComposerTextViewStackView","MSGThreadComposerBarPillView","HCHKitMessagesViews.HCHKitComposerTextView","_TtC19HCHKitMessagesViews22HCHKitComposerTextView","MSGMessageBubbleView","HCHKitUIFoundation.HCHKitUserBubbleGradientView","_TtC18HCHKitUIFoundation28HCHKitUserBubbleGradientView","HCHKitUIFoundation.HCHKitBubbleView","_TtC18HCHKitUIFoundation16HCHKitBubbleView","MDSSearchBar","MSGUniversalUISearchBar","MSGUniversalUISwiftSearchBar","_TtC28MSGUniversalUISwiftSearchBar28MSGUniversalUISwiftSearchBar"};
  NSMutableSet *seen=[NSMutableSet new];NSUInteger hits=0;for(NSUInteger i=0;i<sizeof(targets)/sizeof(targets[0]);i++){Class c=objc_getClass(targets[i]);if(!c)continue;NSString *name=NSStringFromClass(c);if([seen containsObject:name])continue;[seen addObject:name];if(viewHook(targets[i])){hits++;[installedGlass addObject:name];}}
  BOOL locked=chatHook("MSGThreadViewController");if(!locked)locked=chatHook("HCHKitChatScreen.HCHKitChatViewController");
- NSLog(@"[LEM Mod Beta12] glass=%lu chat=%d",(unsigned long)hits,locked);
+ NSLog(@"[LEM Mod Beta13] glass=%lu chat=%d",(unsigned long)hits,locked);
  });}
