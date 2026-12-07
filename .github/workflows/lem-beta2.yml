@@ -1,4 +1,4 @@
-name: LEM Mod Beta 25 Mic Studio
+name: LEM Mod Beta 26 Native Voice Effects
 on:
   push:
     branches: [lem-beta2-build]
@@ -14,11 +14,11 @@ jobs:
         run: |
           mkdir -p out
           SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
-          xcrun --sdk iphoneos clang -target arm64-apple-ios15.1 -isysroot "$SDK" -fobjc-arc -fblocks -Os -dynamiclib -framework Speech -framework AVFoundation -framework UIKit -framework Foundation -framework LocalAuthentication -framework CoreGraphics -framework QuartzCore -Wl,-install_name,@rpath/LemExtras.dylib lem-beta2/LemExtras.m -o out/LemExtras.dylib
+          xcrun --sdk iphoneos clang -target arm64-apple-ios15.1 -isysroot "$SDK" -fobjc-arc -fblocks -Os -dynamiclib -framework UIKit -framework Foundation -framework LocalAuthentication -framework CoreGraphics -framework QuartzCore -Wl,-install_name,@rpath/LemExtras.dylib lem-beta2/LemExtras.m -o out/LemExtras.dylib
           xcrun vtool -show-build out/LemExtras.dylib
           otool -L out/LemExtras.dylib
       - uses: actions/upload-artifact@v4
         with:
-          name: LemExtras-Beta25-MicStudio
+          name: LemExtras-Beta26-NativeVoice
           path: out/LemExtras.dylib
           if-no-files-found: error
