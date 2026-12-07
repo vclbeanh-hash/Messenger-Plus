@@ -519,7 +519,7 @@ static void resetIndividual(UIViewController *vc){
 
 
 
-static NSString *const NV=@"lem.voice30.nativeSendTest";
+static NSString *const NV=@"lem.voice31.nativeSendTest";
 static BOOL nvReady;
 static NSMutableArray<NSString *> *nvInstalled;
 static NSMutableDictionary<NSString *,NSNumber *> *nvCounts;
@@ -601,7 +601,7 @@ static void nvStop(id vc){
 static NSString *nvError(NSString *stage,NSError *err){
  return err?[NSString stringWithFormat:@"%@ (%@ %ld)",stage,err.domain,(long)err.code]:stage;
 }
-static BOOL nvRender(NSURL *source,NSURL *dest,NSString **failure,void(^stage)(NSString *)){
+static BOOL nvRender(NSURL *source,NSURL *dest,NSString *__strong *failure,void(^stage)(NSString *)){
  @autoreleasepool{
  @try{
  stage(@"Đọc bản ghi");
@@ -707,7 +707,7 @@ static void nvPreview(id obj){
  [a addAction:[UIAlertAction actionWithTitle:@"Hủy xử lý" style:UIAlertActionStyleCancel handler:^(UIAlertAction *x){UIViewController *v=w;if(v&&objc_getAssociatedObject(v,&nvEngineKey)==st){nvRenderState=@"Người dùng hủy";nvStop(v);}}]];
  [vc presentViewController:a animated:YES completion:nil];
  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
- NSString *failure=nil;
+ __strong NSString *failure=nil;
  BOOL ok=nvRender(st.source,st.output,&failure,^(NSString *stage){
  dispatch_async(dispatch_get_main_queue(),^{UIViewController *v=w;if(v&&objc_getAssociatedObject(v,&nvEngineKey)==st&&st.rendering){nvRenderState=stage;st.progress.message=stage;}});
  });
@@ -803,7 +803,7 @@ static void nvHook(NSString *className,NSString *methodName,NSString *label,BOOL
  if(installIMP(c,sel,replacement,m)&&method_getImplementation(class_getInstanceMethod(c,sel))==replacement){[nvInstalled addObject:label];nvCounts[label]=@0;nvReady=YES;}
 }
 static NSString *nativeVoiceReport(void){
- NSMutableArray *lines=[NSMutableArray arrayWithArray:@[@"LEM Beta 30 • Render Fix", [NSString stringWithFormat:@"Chẩn đoán: %@",[D() boolForKey:NV]?@"Bật":@"Tắt"],[NSString stringWithFormat:@"Hook cài: %lu",(unsigned long)nvInstalled.count]]];
+ NSMutableArray *lines=[NSMutableArray arrayWithArray:@[@"LEM Beta 31 • ARC Crash Fix", [NSString stringWithFormat:@"Chẩn đoán: %@",[D() boolForKey:NV]?@"Bật":@"Tắt"],[NSString stringWithFormat:@"Hook cài: %lu",(unsigned long)nvInstalled.count]]];
  for(NSString *name in nvInstalled)[lines addObject:[NSString stringWithFormat:@"%@: %@",name,nvCounts[name]?:@0]];
  [lines addObject:[@"Asset: " stringByAppendingString:nvAssetState]];
  [lines addObject:[@"Hiệu ứng: " stringByAppendingString:nvEffectState]];
@@ -880,7 +880,7 @@ static void installNativeVoice(void){
  if(p.section==1&&p.row==4){resetIndividual(self);return;}
  if(p.section==2){if(p.row==0)showNotes(self);else if(p.row==3)nativeVoiceInfo(self);return;}
  if(p.section!=3||p.row!=1)return;
- NSString *report=[NSString stringWithFormat:@"LEM Beta 30 Render Fix\\nKhóa toàn bộ: %@\\nSố chat khóa: %lu\\nQuyết định cuối: %@\\nHook: %@\\nDisplayed: %@\\nSurfaces:\\n%@",[D() boolForKey:L]?@"Bật":@"Tắt",(unsigned long)individualLocks().count,lastLockDecision,[installedGlass componentsJoinedByString:@", "],[[activeGlass allObjects] componentsJoinedByString:@", "],[[surfaceLog array] componentsJoinedByString:@"\\n"]];
+ NSString *report=[NSString stringWithFormat:@"LEM Beta 31 ARC Crash Fix\\nKhóa toàn bộ: %@\\nSố chat khóa: %lu\\nQuyết định cuối: %@\\nHook: %@\\nDisplayed: %@\\nSurfaces:\\n%@",[D() boolForKey:L]?@"Bật":@"Tắt",(unsigned long)individualLocks().count,lastLockDecision,[installedGlass componentsJoinedByString:@", "],[[activeGlass allObjects] componentsJoinedByString:@", "],[[surfaceLog array] componentsJoinedByString:@"\\n"]];
  UIPasteboard.generalPasteboard.string=report;
  UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Đã sao chép" message:@"Gửi nội dung chẩn đoán cho em sau khi mở màn hình chat." preferredStyle:UIAlertControllerStyleAlert];[a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];
 }
@@ -1016,5 +1016,5 @@ __attribute__((constructor)) static void install(void){dispatch_async(dispatch_g
  NSMutableSet *seen=[NSMutableSet new];NSUInteger hits=0;for(NSUInteger i=0;i<sizeof(targets)/sizeof(targets[0]);i++){Class c=objc_getClass(targets[i]);if(!c)continue;NSString *name=NSStringFromClass(c);if([seen containsObject:name])continue;[seen addObject:name];if(viewHook(targets[i])){hits++;[installedGlass addObject:name];}}
  installPymk();installGhost();installNativeVoice();[D() setBool:NO forKey:@"lem.extras.reply18.enabled"];[D() setBool:NO forKey:@"lem.extras.reply16.enabled"];
  BOOL locked=chatHook("MSGThreadViewController");if(!locked)locked=chatHook("HCHKitChatScreen.HCHKitChatViewController");
- NSLog(@"[LEM Mod Beta30RenderFix] glass=%lu chat=%d",(unsigned long)hits,locked);
+ NSLog(@"[LEM Mod Beta31ARCFix] glass=%lu chat=%d",(unsigned long)hits,locked);
  });}
