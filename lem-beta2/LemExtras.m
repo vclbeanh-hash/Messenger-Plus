@@ -370,6 +370,7 @@ static void installExtras(void){
 static void (*LEMOriginalSend)(id, SEL, id, id);
 static id (*LEMOriginalRows)(id, SEL);
 static __weak id LEMInboxSource;
+static __weak id LEMConfirmedSource;
 static id LEMRequired;
 static NSString *LEMTarget, *LEMSender;
 static NSString *const Enabled=@"lem.extras.reply16.enabled",*const Message=@"lem.extras.reply16.message";
@@ -412,12 +413,12 @@ static NSString *LEMID(id o) {
 }
 static void LEMStop(NSString *status) {
     LEMActive=NO; LEMCaptureUntil=0; LEMEnabledUntil=0;
-    LEMGeneration++; LEMRequired=nil; LEMTarget=nil; LEMSender=nil;
+    LEMGeneration++; LEMRequired=nil; LEMTarget=nil; LEMSender=nil;LEMConfirmedSource=nil;
     LEMStatus=status;[D() setBool:NO forKey:Enabled];
 }
 static id LEMFindRow(void) {
     id source=LEMInboxSource;
-    if (!source || !LEMTarget || !LEMOriginalRows) return nil;
+    if (!source || !LEMTarget || !LEMOriginalRows || (LEMActive&&source!=LEMConfirmedSource)) return nil;
     id rows=LEMOriginalRows(source,NSSelectorFromString(@"inboxRows"));
     if (![rows isKindOfClass:NSArray.class]) return nil;
     NSUInteger checked=0;
@@ -454,6 +455,7 @@ static id LEMWithInt64(id builder, NSString *key, int64_t value) {
 }
 static void LEMTryReply(void) {
     if (!LEMActive) return;
+    if([D() boolForKey:@"lem.extras.ghost.read"]){LEMStop(@"Ghost đang bật; đã dừng Auto Reply");return;}
     if (CACurrentMediaTime()>=LEMEnabledUntil) { LEMStop(@"Hết thời hạn thử nghiệm"); return; }
     if (![D() boolForKey:Enabled] || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return;
     @try {
@@ -489,7 +491,7 @@ static void LEMTryReply(void) {
 }
 static id LEMRowsHook(id self, SEL cmd) {
     id rows=LEMOriginalRows(self,cmd);
-    if (NSThread.isMainThread) LEMInboxSource=self;
+    if (NSThread.isMainThread){if(LEMActive&&self!=LEMConfirmedSource)LEMStop(@"Nguồn inbox thay đổi; đã dừng");LEMInboxSource=self;}
     return rows;
 }
 static void LEMSendHook(id self, SEL cmd, id required, id optional) {
@@ -540,16 +542,16 @@ static void LEMAutoReplyTest(UIViewController *controller) {
     @try { row=LEMFindRow(); } @catch (__unused NSException *e) {}
     NSString *name=LEMGet(row,@"threadName");
     if (![name isKindOfClass:NSString.class]) name=nil;
-    NSString *details=[NSString stringWithFormat:@"%@\n\nThử nghiệm một chat riêng, một lần gửi, trong 10 phút. Chỉ phản hồi tin mới khi mở lại Messenger; không lưu đối tượng gửi qua lần tắt hẳn app.",LEMStatus];
+    NSString *details=[NSString stringWithFormat:@"%@\n\nThử nghiệm một chat riêng, một lần gửi, trong 10 phút. Chỉ phản hồi tin mới khi mở lại Messenger; không lưu đối tượng gửi qua lần tắt hẳn app. Tắt Ghost trước khi bật.",LEMStatus];
     UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Auto Reply • thử nghiệm Beta 16" message:details preferredStyle:UIAlertControllerStyleAlert];
-    if (!LEMActive && name.length && LEMRequired) {
+    if (!LEMActive && name.length && LEMRequired && ![D() boolForKey:@"lem.extras.ghost.read"]) {
         NSString *title=[NSString stringWithFormat:@"Bật cho %@",name];
         [a addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
             @try {
                 id current=LEMFindRow();
                 if (!current || ![LEMGet(current,@"threadName") isEqualToString:name]) { LEMStop(@"Chat đã thay đổi; cần cấu hình lại"); return; }
                 LEMAfterMs=(int64_t)(NSDate.date.timeIntervalSince1970*1000);
-                LEMEnabledUntil=CACurrentMediaTime()+600; LEMGeneration++; LEMActive=YES;
+                LEMEnabledUntil=CACurrentMediaTime()+600; LEMGeneration++; LEMConfirmedSource=LEMInboxSource;LEMActive=YES;
                 LEMStatus=@"Đang bật cho một chat đã xác nhận";
                 [D() setBool:YES forKey:Enabled]; 
             } @catch (__unused NSException *e) { LEMStop(@"Không xác minh được chat"); }
@@ -692,7 +694,7 @@ static void resetIndividual(UIViewController *vc){
  UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Đã sao chép" message:@"Gửi nội dung chẩn đoán cho em sau khi mở màn hình chat." preferredStyle:UIAlertControllerStyleAlert];[a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];
 }
 - (void)change:(UISwitch *)sw{
- if(sw.tag==8){[D() setBool:sw.on forKey:GH];return;}
+ if(sw.tag==8){[D() setBool:sw.on forKey:GH];if(sw.on)LEMStop(@"Đã tắt Auto Reply khi bật Ghost");return;}
  if(sw.tag==7){[D() setBool:sw.on forKey:PY];return;}
  if(sw.tag==5||sw.tag==6){[D() setBool:sw.on forKey:sw.tag==5?SP:QP];return;}
  if(sw.tag==3||sw.tag==4){[D() setBool:sw.on forKey:sw.tag==3?PR:HP];if(sw.tag==3&&!sw.on)clearPrivacyCovers();return;}
@@ -732,7 +734,8 @@ static void menuHook(void){
 static void auth(UIViewController *vc);
 static void retry(id vc,SEL s,id sender){auth(vc);}
 static void cover(UIViewController *vc){
- if(!requiresChatLock(vc)||!vc.isViewLoaded)return;
+ if(!vc.isViewLoaded)return;
+ if(!requiresChatLock(vc)){[objc_getAssociatedObject(vc,&kShield) removeFromSuperview];objc_setAssociatedObject(vc,&kShield,nil,1);return;}
  UIView *v=vc.view;UIView *shield=objc_getAssociatedObject(vc,&kShield);
  if(!shield){
  shield=[[UIView alloc]initWithFrame:v.bounds];shield.backgroundColor=UIColor.blackColor;shield.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;shield.accessibilityViewIsModal=YES;
@@ -744,13 +747,14 @@ static void cover(UIViewController *vc){
 static void auth(UIViewController *vc){
  if(!requiresChatLock(vc))return;if(!objc_getAssociatedObject(vc,&kShield)||objc_getAssociatedObject(vc,&kContext))return;
  LAContext *ctx=[LAContext new];NSError *err=nil;if(![ctx canEvaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics error:&err]||ctx.biometryType!=LABiometryTypeFaceID)return;
- objc_setAssociatedObject(vc,&kContext,ctx,1);__weak UIViewController *w=vc;
- [ctx evaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics localizedReason:@"Mở màn hình trò chuyện" reply:^(BOOL ok,NSError *error){dispatch_async(dispatch_get_main_queue(),^{UIViewController *strong=w;if(!strong)return; if(objc_getAssociatedObject(strong,&kContext)!=ctx)return;objc_setAssociatedObject(strong,&kContext,nil,1);if(ok){UIView *v=objc_getAssociatedObject(strong,&kShield);[v removeFromSuperview];objc_setAssociatedObject(strong,&kShield,nil,1);}});}];
+ NSString *identity=[individualIdentity(vc) copy];objc_setAssociatedObject(vc,&kContext,ctx,1);__weak UIViewController *w=vc;
+ [ctx evaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics localizedReason:@"Mở màn hình trò chuyện" reply:^(BOOL ok,NSError *error){dispatch_async(dispatch_get_main_queue(),^{UIViewController *strong=w;if(!strong)return; if(objc_getAssociatedObject(strong,&kContext)!=ctx)return;objc_setAssociatedObject(strong,&kContext,nil,1);if(ok&&strong.viewIfLoaded.window&&((!identity&&!individualIdentity(strong))||[identity isEqualToString:individualIdentity(strong)])){UIView *v=objc_getAssociatedObject(strong,&kShield);[v removeFromSuperview];objc_setAssociatedObject(strong,&kShield,nil,1);}});}];
 }
 static BOOL chatHook(const char *name){
  Class c=objc_getClass(name);if(!c||![c isSubclassOfClass:UIViewController.class])return NO;
  class_addMethod(c,@selector(lemRetryFaceID:),(IMP)retry,"v@:@");class_addMethod(c,NSSelectorFromString(@"lemIndividualLock:"),(IMP)changeIndividual,"v@:@");
  class_addMethod(c,NSSelectorFromString(@"lemQuickTap:"),(IMP)quickTap,"v@:@");class_addMethod(c,NSSelectorFromString(@"lemQuickDismiss:"),(IMP)quickDismiss,"v@:@");
+ SEL disappear=@selector(viewWillDisappear:);Method dm=class_getInstanceMethod(c,disappear);if(dm){IMP old=method_getImplementation(dm);installIMP(c,disappear,imp_implementationWithBlock(^(UIViewController *vc,BOOL animated){LAContext *ctx=objc_getAssociatedObject(vc,&kContext);objc_setAssociatedObject(vc,&kContext,nil,1);[ctx invalidate];((void(*)(id,SEL,BOOL))old)(vc,disappear,animated);}),dm);}
  SEL before=@selector(viewWillAppear:),after=@selector(viewDidAppear:);
  Method m=class_getInstanceMethod(c,before),n=class_getInstanceMethod(c,after);if(!m||!n)return NO;
  IMP prev=method_getImplementation(m),next=method_getImplementation(n);
