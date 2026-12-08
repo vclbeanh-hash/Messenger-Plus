@@ -232,88 +232,111 @@ static BOOL viewHook(const char *name){
  SEL move=@selector(didMoveToWindow);Method dm=class_getInstanceMethod(c,move);if(dm){IMP oldMove=method_getImplementation(dm);installIMP(c,move,imp_implementationWithBlock(^(UIView *v){((void(*)(id,SEL))oldMove)(v,move);if(v.window)[v setNeedsLayout];else removeGlass(v);}),dm);}
  return ok;
 }
-// Beta 10 Instant V2: only hide explicit Instant tab identifiers in the main tab bar.
+// Beta 10 Instant V3: only hide explicit Instant tab identifiers in the main tab bar.
 static NSString *const LEMHideInstant=@"lem.extras.hideInstant";
-static char kInstantState,kInstantFrame;
+static char kInstantState;
 static BOOL instantReady=NO;
-static NSHashTable<UIView *> *instantBars,*instantPiles;
-static char kPileState;
-static void lemUpdatePile(UIView *v){
- NSArray *saved=objc_getAssociatedObject(v,&kPileState);
- if([D() boolForKey:LEMHideInstant]){
- if(!saved)objc_setAssociatedObject(v,&kPileState,@[@(v.hidden),@(v.userInteractionEnabled),@(v.accessibilityElementsHidden)],1);
+static NSHashTable<UIView *> *instantBars,*instantButtons,*instantPiles;
+static NSUInteger instantLayouts=0,instantMatches=0,pileSeen=0;
+static BOOL lemInstantIdentity(id obj){
+ if(!obj)return NO;
+ NSString *ident=[obj respondsToSelector:@selector(accessibilityIdentifier)]?[obj accessibilityIdentifier]:nil;
+ NSString *label=[obj respondsToSelector:@selector(accessibilityLabel)]?[obj accessibilityLabel]:nil;
+ if(![ident isKindOfClass:NSString.class])ident=nil;
+ if(![label isKindOfClass:NSString.class])label=nil;
+ ident=ident.lowercaseString;
+ label=[label stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
+ if([@[@"tabbar-close-friends",@"tabbar-instant",@"tabbar-instants",@"tabbar-instant-camera",@"tabbar-instant-photo",@"tabbar-instant-photos",@"tabbar-instant-photo-sharing",@"tabbar-instants-camera",@"tabbar-instants-photo"] containsObject:ident?:@""])return YES;
+ if([@[@"tức thì",@"ảnh tức thì",@"instant",@"instants",@"instant photos",@"close friends"] containsObject:label?:@""])return YES;
+ if([obj isKindOfClass:UITabBarItem.class]){
+ NSString *title=[((UITabBarItem *)obj).title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
+ return [@[@"tức thì",@"ảnh tức thì",@"instant",@"instants",@"instant photos"] containsObject:title?:@""];
+ }
+ return NO;
+}
+static void lemInstantVisibility(UIView *v,BOOL hide){
+ NSArray *saved=objc_getAssociatedObject(v,&kInstantState);
+ if(hide){
+ if(!saved)objc_setAssociatedObject(v,&kInstantState,@[@(v.hidden),@(v.userInteractionEnabled),@(v.accessibilityElementsHidden),@(v.alpha)],1);
  if(!v.hidden)v.hidden=YES;
  if(v.userInteractionEnabled)v.userInteractionEnabled=NO;
  if(!v.accessibilityElementsHidden)v.accessibilityElementsHidden=YES;
+ if(v.alpha!=0)v.alpha=0;
  }else if(saved){
- objc_setAssociatedObject(v,&kPileState,nil,1);
- v.hidden=[saved[0] boolValue];v.userInteractionEnabled=[saved[1] boolValue];v.accessibilityElementsHidden=[saved[2] boolValue];
+ objc_setAssociatedObject(v,&kInstantState,nil,1);
+ v.hidden=[saved[0] boolValue];v.userInteractionEnabled=[saved[1] boolValue];v.accessibilityElementsHidden=[saved[2] boolValue];v.alpha=[saved[3] doubleValue];
+ }
+}
+static BOOL lemInstantEnabled(void){return [D() boolForKey:LEMHideInstant];}
+static void lemUpdatePile(UIView *v){
+ if(![instantPiles containsObject:v])pileSeen++;
+ [instantPiles addObject:v];lemInstantVisibility(v,lemInstantEnabled());
+}
+static void lemUpdateButton(UIView *v,BOOL known){
+ [instantButtons addObject:v];
+ if(known||lemInstantIdentity(v)){
+ instantMatches++;lemInstantVisibility(v,lemInstantEnabled());
+ }
+ else if(!lemInstantEnabled())lemInstantVisibility(v,NO);
+}
+static void lemScanTab(UIView *v,NSUInteger depth){
+ if(!v||depth>6)return;
+ NSString *ident=v.accessibilityIdentifier;
+ if([ident hasPrefix:@"tabbar-"]&&ident.length<96&&surfaceLog.count<100)
+ [surfaceLog addObject:[@"tab: " stringByAppendingString:ident]];
+ Class button=objc_getClass("_TtC15MDSModernTabBar21MDSModernTabBarButton");
+ if(button&&[v isKindOfClass:button]){lemUpdateButton(v,NO);return;}
+ for(UIView *sub in v.subviews)lemScanTab(sub,depth+1);
+}
+static void lemInstantLayout(UIView *bar){
+ instantLayouts++;
+ [instantBars addObject:bar];
+ // Native item-to-view mapping also works when buttons are nested.
+ @try{
+ SEL itemsSel=NSSelectorFromString(@"items"),viewSel=NSSelectorFromString(@"viewForItem:");
+ if([bar respondsToSelector:itemsSel]&&[bar respondsToSelector:viewSel]){
+ id items=((id(*)(id,SEL))[bar methodForSelector:itemsSel])(bar,itemsSel);
+ if([items isKindOfClass:NSArray.class]&&[items count]<=12){
+ for(id item in items){
+ id view=((id(*)(id,SEL,id))[bar methodForSelector:viewSel])(bar,viewSel,item);
+ if([view isKindOfClass:UIView.class]&&[view isDescendantOfView:bar]&&(lemInstantIdentity(item)||lemInstantIdentity(view)))lemUpdateButton(view,YES);
+ }
+ }
+ }
+ }@catch(NSException *e){if(surfaceLog.count<100)[surfaceLog addObject:@"Instant: item mapping unavailable"];}
+ lemScanTab(bar,0);
+}
+static BOOL lemHookInstantLifecycle(Class c,SEL sel,void(^after)(UIView *)){
+ Method m=c?class_getInstanceMethod(c,sel):NULL;
+ if(!c||![c isSubclassOfClass:UIView.class]||!m||method_getNumberOfArguments(m)!=2)return NO;
+ char ret[16]={0};method_getReturnType(m,ret,sizeof ret);if(ret[0]!='v')return NO;
+ IMP old=method_getImplementation(m);
+ return installIMP(c,sel,imp_implementationWithBlock(^(UIView *v){((void(*)(id,SEL))old)(v,sel);after(v);}),m);
+}
+static void installInstantTab(void){
+ instantBars=[NSHashTable weakObjectsHashTable];instantButtons=[NSHashTable weakObjectsHashTable];
+ Class c=objc_getClass("_TtC15MDSModernTabBar15MDSModernTabBar");
+ instantReady=lemHookInstantLifecycle(c,@selector(layoutSubviews),^(UIView *v){lemInstantLayout(v);});
+ if(instantReady)[installedGlass addObject:@"instant:tabbar"];
+ Class button=objc_getClass("_TtC15MDSModernTabBar21MDSModernTabBarButton");
+ if(lemHookInstantLifecycle(button,@selector(layoutSubviews),^(UIView *v){lemUpdateButton(v,NO);})){
+ instantReady=YES;[installedGlass addObject:@"instant:button"];
  }
 }
 static void installInstantPile(void){
  instantPiles=[NSHashTable weakObjectsHashTable];
- const char *names[]={"_TtC18MSGInstantsFabPile19MSGInstantsPileView","_TtC15LightSpeedInbox27MSGInstantsFabPileBadgeView"};
+ const char *names[]={"_TtC18MSGInstantsFabPile19MSGInstantsPileView","_TtC15LightSpeedInbox27MSGInstantsFabPileBadgeView","_TtC18MSGInstantsFabPile31MSGInstantsPileCreationCardView"};
  for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++){
- Class c=objc_getClass(names[i]);if(!c||![c isSubclassOfClass:UIView.class])continue;
- SEL sel=@selector(layoutSubviews);Method m=class_getInstanceMethod(c,sel);
- if(!m||method_getNumberOfArguments(m)!=2)continue;
- char ret[16]={0};method_getReturnType(m,ret,sizeof ret);if(ret[0]!='v')continue;
- IMP old=method_getImplementation(m);
- if(installIMP(c,sel,imp_implementationWithBlock(^(UIView *v){((void(*)(id,SEL))old)(v,sel);[instantPiles addObject:v];lemUpdatePile(v);}),m))[installedGlass addObject:NSStringFromClass(c)];
+ Class c=objc_getClass(names[i]);
+ BOOL ok=lemHookInstantLifecycle(c,@selector(didMoveToWindow),^(UIView *v){lemUpdatePile(v);});
+ BOOL layout=lemHookInstantLifecycle(c,@selector(layoutSubviews),^(UIView *v){lemUpdatePile(v);});
+ if(ok||layout){instantReady=YES;[installedGlass addObject:NSStringFromClass(c)];}
  }
 }
-static BOOL lemInstantTab(UIView *v){
- NSString *identifier=v.accessibilityIdentifier.lowercaseString;
- NSString *label=[v.accessibilityLabel stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
- return [@[@"tabbar-close-friends",@"tabbar-instant",@"tabbar-instants",@"tabbar-instant-camera",@"tabbar-instant-photo",@"tabbar-instant-photos",@"tabbar-instant-photo-sharing",@"tabbar-instants-camera",@"tabbar-instants-photo"] containsObject:identifier?:@""]||
- ([identifier hasPrefix:@"tabbar-"]&&[@[@"tức thì",@"ảnh tức thì",@"instant",@"instants",@"instant photos"] containsObject:label?:@""]);
-}
-static void lemInstantRestore(UIView *bar){
- for(UIView *sub in bar.subviews){
- NSArray *state=objc_getAssociatedObject(sub,&kInstantState);
- if(state){sub.hidden=[state[0] boolValue];sub.userInteractionEnabled=[state[1] boolValue];sub.accessibilityElementsHidden=[state[2] boolValue];objc_setAssociatedObject(sub,&kInstantState,nil,1);}
- NSValue *frame=objc_getAssociatedObject(sub,&kInstantFrame);
- if(frame){sub.frame=frame.CGRectValue;objc_setAssociatedObject(sub,&kInstantFrame,nil,1);}
- }
-}
-static void lemInstantLayout(UIView *bar){
- NSMutableArray<UIView *> *tabs=[NSMutableArray new],*visible=[NSMutableArray new];
- NSUInteger hidden=0;
- for(UIView *sub in bar.subviews){
- NSString *identifier=sub.accessibilityIdentifier;
- if(![identifier hasPrefix:@"tabbar-"])continue;
- if(identifier.length<96&&surfaceLog.count<100)[surfaceLog addObject:[@"tab: " stringByAppendingString:identifier]];
- if(sub.hidden||CGRectIsEmpty(sub.frame))continue;
- [tabs addObject:sub];
- if(lemInstantTab(sub)&&[D() boolForKey:LEMHideInstant]){
- objc_setAssociatedObject(sub,&kInstantState,@[@(sub.hidden),@(sub.userInteractionEnabled),@(sub.accessibilityElementsHidden)],1);
- sub.hidden=YES;sub.userInteractionEnabled=NO;sub.accessibilityElementsHidden=YES;hidden++;
- if(surfaceLog.count<100)[surfaceLog addObject:@"Instant: hidden"];
- }else [visible addObject:sub];
- }
- if(!hidden||visible.count<2||tabs.count>8)return;
- // Redistribute only identified, visible tab buttons within their original span.
- [tabs sortUsingComparator:^NSComparisonResult(UIView *a,UIView *b){return a.center.x<b.center.x?NSOrderedAscending:(a.center.x>b.center.x?NSOrderedDescending:NSOrderedSame);}];
- [visible sortUsingComparator:^NSComparisonResult(UIView *a,UIView *b){return a.center.x<b.center.x?NSOrderedAscending:(a.center.x>b.center.x?NSOrderedDescending:NSOrderedSame);}];
- CGFloat start=CGRectGetMinX(tabs.firstObject.frame),end=CGRectGetMaxX(tabs.lastObject.frame),step=(end-start)/visible.count;
- if(step<=0||start<0||end>bar.bounds.size.width+1)return;
- for(UIView *sub in visible)if(sub.frame.size.width>step)return;
- for(NSUInteger i=0;i<visible.count;i++){
- UIView *sub=visible[i];CGRect f=sub.frame;objc_setAssociatedObject(sub,&kInstantFrame,[NSValue valueWithCGRect:f],1);
- f.origin.x=start+step*(i+.5)-f.size.width*.5;sub.frame=f;
- }
-}
-static void installInstantTab(void){
- instantBars=[NSHashTable weakObjectsHashTable];
- Class c=objc_getClass("_TtC15MDSModernTabBar15MDSModernTabBar");SEL sel=@selector(layoutSubviews);
- Method m=c?class_getInstanceMethod(c,sel):NULL;
- if(!c||![c isSubclassOfClass:UIView.class]||!m||method_getNumberOfArguments(m)!=2)return;
- char ret[16]={0};method_getReturnType(m,ret,sizeof ret);if(ret[0]!='v')return;
- IMP old=method_getImplementation(m);
- instantReady=installIMP(c,sel,imp_implementationWithBlock(^(UIView *bar){
- [instantBars addObject:bar];lemInstantRestore(bar);((void(*)(id,SEL))old)(bar,sel);lemInstantLayout(bar);
- }),m);
- if(instantReady)[installedGlass addObject:@"instant:tabbar"];
+static void refreshInstant(void){
+ for(UIView *v in instantButtons.allObjects){if(!lemInstantEnabled())lemInstantVisibility(v,NO);else if(lemInstantIdentity(v))lemUpdateButton(v,YES);}
+ for(UIView *bar in instantBars.allObjects){lemInstantLayout(bar);[bar setNeedsLayout];}
+ for(UIView *v in instantPiles.allObjects)lemUpdatePile(v);
 }
 
 @interface LEMModController : UITableViewController
@@ -336,12 +359,13 @@ static void installInstantTab(void){
 }
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)p{
  [t deselectRowAtIndexPath:p animated:YES];if(p.section!=2)return;
- NSString *report=[NSString stringWithFormat:@"LEM Beta 10 Instant V2\\nHook: %@\\nDisplayed: %@\\nSurfaces:\\n%@",[installedGlass componentsJoinedByString:@", "],[[activeGlass allObjects] componentsJoinedByString:@", "],[[surfaceLog array] componentsJoinedByString:@"\\n"]];
+ NSString *report=[NSString stringWithFormat:@"LEM Beta 10 Instant V3\\nHook: %@\\nDisplayed: %@\\nSurfaces:\\n%@",[installedGlass componentsJoinedByString:@", "],[[activeGlass allObjects] componentsJoinedByString:@", "],[[surfaceLog array] componentsJoinedByString:@"\\n"]];
+ report=[report stringByAppendingFormat:@"\nInstant: %@ • layouts %lu • matches %lu • piles %lu",[D() boolForKey:LEMHideInstant]?@"ON":@"OFF",(unsigned long)instantLayouts,(unsigned long)instantMatches,(unsigned long)pileSeen];
  UIPasteboard.generalPasteboard.string=report;
  UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Đã sao chép" message:@"Gửi nội dung chẩn đoán cho em sau khi mở màn hình chat." preferredStyle:UIAlertControllerStyleAlert];[a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];
 }
 - (void)change:(UISwitch *)sw{
- if(sw.tag==35){[D() setBool:sw.on forKey:LEMHideInstant];for(UIView *bar in instantBars.allObjects){[bar setNeedsLayout];}for(UIView *v in instantPiles.allObjects)lemUpdatePile(v);return;}
+ if(sw.tag==35){[D() setBool:sw.on forKey:LEMHideInstant];refreshInstant();return;}
  if(sw.tag==0||sw.tag==2){
  [D() setBool:sw.on forKey:sw.tag==0?G:BG];
  if(!sw.on){for(UIView *v in clippedBackgrounds.allObjects)restoreClip(v);for(UIView *v in glassViews.allObjects)removeGlass(v);for(CALayer *l in touchedLayers.allObjects)restoreLayer(l);for(UIView *v in clearedViews.allObjects)restoreInner(v);for(UIView *v in surfaceViews.allObjects){NSNumber *old=objc_getAssociatedObject(v,&kSurfaceAlpha);if(old)v.alpha=old.doubleValue;objc_setAssociatedObject(v,&kSurfaceAlpha,nil,1);}}
@@ -410,5 +434,5 @@ __attribute__((constructor)) static void install(void){dispatch_async(dispatch_g
  NSMutableSet *seen=[NSMutableSet new];NSUInteger hits=0;for(NSUInteger i=0;i<sizeof(targets)/sizeof(targets[0]);i++){Class c=objc_getClass(targets[i]);if(!c)continue;NSString *name=NSStringFromClass(c);if([seen containsObject:name])continue;[seen addObject:name];if(viewHook(targets[i])){hits++;[installedGlass addObject:name];}}
  installInstantTab();installInstantPile();
  BOOL locked=chatHook("MSGThreadViewController");if(!locked)locked=chatHook("HCHKitChatScreen.HCHKitChatViewController");
- NSLog(@"[LEM Mod Beta10InstantV2] glass=%lu chat=%d",(unsigned long)hits,locked);
+ NSLog(@"[LEM Mod Beta10InstantV3] glass=%lu chat=%d",(unsigned long)hits,locked);
  });}
