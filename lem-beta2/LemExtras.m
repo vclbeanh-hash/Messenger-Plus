@@ -232,12 +232,12 @@ static BOOL viewHook(const char *name){
  SEL move=@selector(didMoveToWindow);Method dm=class_getInstanceMethod(c,move);if(dm){IMP oldMove=method_getImplementation(dm);installIMP(c,move,imp_implementationWithBlock(^(UIView *v){((void(*)(id,SEL))oldMove)(v,move);if(v.window)[v setNeedsLayout];else removeGlass(v);}),dm);}
  return ok;
 }
-// Beta 10 Instant V4: only hide explicit Instant tab identifiers in the main tab bar.
+// Beta 10 Instant V5: only hide explicit Instant tab identifiers in the main tab bar.
 static NSString *const LEMHideInstant=@"lem.extras.hideInstant";
 static char kInstantState;
 static BOOL instantReady=NO;
 static NSHashTable<UIView *> *instantBars,*instantButtons,*instantPiles;
-static NSUInteger instantLayouts=0,instantMatches=0,pileSeen=0;
+static NSUInteger instantLayouts=0,instantMatches=0,pileSeen=0,peekChecks=0,peekSeen=0;
 static BOOL lemInstantIdentity(id obj){
  if(!obj)return NO;
  NSString *ident=[obj respondsToSelector:@selector(accessibilityIdentifier)]?[obj accessibilityIdentifier]:nil;
@@ -269,7 +269,7 @@ static void lemInstantVisibility(UIView *v,BOOL hide){
 }
 static BOOL lemInstantEnabled(void){return [D() boolForKey:LEMHideInstant];}
 static void lemUpdatePile(UIView *v){
- if(![instantPiles containsObject:v])pileSeen++;
+ if(![instantPiles containsObject:v]){pileSeen++;if([NSStringFromClass(v.class) containsString:@"MSGQuicksnapCornerPeekView"])peekSeen++;}
  [instantPiles addObject:v];lemInstantVisibility(v,lemInstantEnabled());
 }
 static void lemUpdateButton(UIView *v,BOOL known){
@@ -336,7 +336,7 @@ static void installInstantTab(void){
 }
 static void installInstantPile(void){
  instantPiles=[NSHashTable weakObjectsHashTable];
- const char *names[]={"_TtC18MSGInstantsFabPile19MSGInstantsPileView","_TtC15LightSpeedInbox27MSGInstantsFabPileBadgeView","_TtC18MSGInstantsFabPile31MSGInstantsPileCreationCardView","_TtC18MSGInstantsFabPile23MSGInstantsPileCardView"};
+ const char *names[]={"_TtC18MSGInstantsFabPile19MSGInstantsPileView","_TtC15LightSpeedInbox27MSGInstantsFabPileBadgeView","_TtC18MSGInstantsFabPile31MSGInstantsPileCreationCardView","_TtC18MSGInstantsFabPile23MSGInstantsPileCardView","_TtC22MSGQuicksnapCornerPeek26MSGQuicksnapCornerPeekView","MSGInboxTrayQuicksnapContainerView"};
  for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++){
  Class c=objc_getClass(names[i]);
  BOOL ok=lemHookInstantLifecycle(c,@selector(didMoveToWindow),^(UIView *v){lemUpdatePile(v);});
@@ -344,11 +344,55 @@ static void installInstantPile(void){
  if(ok||layout){instantReady=YES;[installedGlass addObject:NSStringFromClass(c)];}
  }
 }
+// The floating Instants entrypoint is a separate CornerPeek surface in 589.
+static void installInstantCornerPeek(void){
+ Class controller=objc_getClass("_TtC22MSGQuicksnapCornerPeek32MSGQuicksnapCornerPeekController");
+ SEL gate=NSSelectorFromString(@"isAllowedByPreference");Method gm=controller?class_getInstanceMethod(controller,gate):NULL;
+ if(gm&&method_getNumberOfArguments(gm)==2){
+ char rt[16]={0};method_getReturnType(gm,rt,sizeof rt);
+ if(rt[0]=='B'||rt[0]=='c'){
+ IMP old=method_getImplementation(gm);
+ if(installIMP(controller,gate,imp_implementationWithBlock(^BOOL(id obj){
+ peekChecks++;if(lemInstantEnabled())return NO;
+ return ((BOOL(*)(id,SEL))old)(obj,gate);
+ }),gm))[installedGlass addObject:@"instant:corner-peek-preference"];
+ }
+ }
+ Class view=objc_getClass("_TtC22MSGQuicksnapCornerPeek26MSGQuicksnapCornerPeekView");
+ SEL config=NSSelectorFromString(@"configureWithPreviews:showsCreationCard:");Method cm=view?class_getInstanceMethod(view,config):NULL;
+ if(cm&&[view isSubclassOfClass:UIView.class]&&method_getNumberOfArguments(cm)==4){
+ char rt[16]={0},a2[16]={0},a3[16]={0};method_getReturnType(cm,rt,sizeof rt);method_getArgumentType(cm,2,a2,sizeof a2);method_getArgumentType(cm,3,a3,sizeof a3);
+ if(rt[0]=='v'&&a2[0]=='@'&&(a3[0]=='B'||a3[0]=='c')){
+ IMP old=method_getImplementation(cm);
+ if(installIMP(view,config,imp_implementationWithBlock(^(UIView *v,id previews,BOOL creation){
+ ((void(*)(id,SEL,id,BOOL))old)(v,config,previews,creation);lemUpdatePile(v);
+ }),cm))[installedGlass addObject:@"instant:corner-peek-configure"];
+ }
+ }
+ // Reapply after the native controller refreshes the entrypoint.
+ SEL getter=NSSelectorFromString(@"peekView");Method get=controller?class_getInstanceMethod(controller,getter):NULL;
+ char getType[16]={0};if(get)method_getReturnType(get,getType,sizeof getType);
+ if(get&&method_getNumberOfArguments(get)==2&&getType[0]=='@'){
+ const char *names[]={"viewDidAppear","hostVisibilityMayHaveChanged","refreshContent","handleTabSwitched"};
+ for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++){
+ SEL sel=sel_registerName(names[i]);Method m=class_getInstanceMethod(controller,sel);if(!m||method_getNumberOfArguments(m)!=2)continue;
+ char rt[16]={0};method_getReturnType(m,rt,sizeof rt);if(rt[0]!='v')continue;
+ IMP old=method_getImplementation(m);
+ installIMP(controller,sel,imp_implementationWithBlock(^(id obj){
+ ((void(*)(id,SEL))old)(obj,sel);
+ id v=((id(*)(id,SEL))[obj methodForSelector:getter])(obj,getter);
+ if([v isKindOfClass:view])lemUpdatePile(v);
+ }),m);
+ }
+ }
+}
 static void lemScanPileViews(UIView *v,NSUInteger depth,NSUInteger *budget){
  if(!v||depth>15||!*budget)return;
  (*budget)--;
  NSString *name=NSStringFromClass(v.class),*ident=v.accessibilityIdentifier;
- if([name isEqualToString:@"MSGInstantsFabPile.MSGInstantsPileView"]||
+ if([name isEqualToString:@"MSGQuicksnapCornerPeek.MSGQuicksnapCornerPeekView"]||
+ [name isEqualToString:@"MSGInboxTrayQuicksnapContainerView"]||
+ [name isEqualToString:@"MSGInstantsFabPile.MSGInstantsPileView"]||
  [name isEqualToString:@"LightSpeedInbox.MSGInstantsFabPileBadgeView"]||
  [name isEqualToString:@"MSGInstantsFabPile.MSGInstantsPileCreationCardView"]||
  [name isEqualToString:@"MSGInstantsFabPile.MSGInstantsPileCardView"]||
@@ -392,8 +436,8 @@ static void refreshInstant(void){
 }
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)p{
  [t deselectRowAtIndexPath:p animated:YES];if(p.section!=2)return;
- NSString *report=[NSString stringWithFormat:@"LEM Beta 10 Instant V4\\nHook: %@\\nDisplayed: %@\\nSurfaces:\\n%@",[installedGlass componentsJoinedByString:@", "],[[activeGlass allObjects] componentsJoinedByString:@", "],[[surfaceLog array] componentsJoinedByString:@"\\n"]];
- report=[report stringByAppendingFormat:@"\nInstant: %@ • layouts %lu • matches %lu • piles %lu",[D() boolForKey:LEMHideInstant]?@"ON":@"OFF",(unsigned long)instantLayouts,(unsigned long)instantMatches,(unsigned long)pileSeen];
+ NSString *report=[NSString stringWithFormat:@"LEM Beta 10 Instant V5\\nHook: %@\\nDisplayed: %@\\nSurfaces:\\n%@",[installedGlass componentsJoinedByString:@", "],[[activeGlass allObjects] componentsJoinedByString:@", "],[[surfaceLog array] componentsJoinedByString:@"\\n"]];
+ report=[report stringByAppendingFormat:@"\nInstant: %@ • layouts %lu • matches %lu • piles %lu • corner %lu • preference %lu",[D() boolForKey:LEMHideInstant]?@"ON":@"OFF",(unsigned long)instantLayouts,(unsigned long)instantMatches,(unsigned long)pileSeen,(unsigned long)peekSeen,(unsigned long)peekChecks];
  UIPasteboard.generalPasteboard.string=report;
  UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Đã sao chép" message:@"Gửi nội dung chẩn đoán cho em sau khi mở màn hình chat." preferredStyle:UIAlertControllerStyleAlert];[a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];[self presentViewController:a animated:YES completion:nil];
 }
@@ -465,8 +509,8 @@ __attribute__((constructor)) static void install(void){dispatch_async(dispatch_g
  [D() registerDefaults:@{BG:@YES,LEMHideInstant:@YES}];activeGlass=[NSMutableSet new];installedGlass=[NSMutableArray new];clearedViews=[NSHashTable weakObjectsHashTable];touchedLayers=[NSHashTable weakObjectsHashTable];glassViews=[NSHashTable weakObjectsHashTable];surfaceViews=[NSHashTable weakObjectsHashTable];clippedBackgrounds=[NSHashTable weakObjectsHashTable];surfaceLog=[NSMutableOrderedSet new];
  const char *targets[]={"LSComposerTextViewStackView","MSGThreadComposerBarPillView","HCHKitMessagesViews.HCHKitComposerTextView","_TtC19HCHKitMessagesViews22HCHKitComposerTextView","MSGMessageBubbleView","HCHKitUIFoundation.HCHKitUserBubbleGradientView","_TtC18HCHKitUIFoundation28HCHKitUserBubbleGradientView","HCHKitUIFoundation.HCHKitBubbleView","_TtC18HCHKitUIFoundation16HCHKitBubbleView"};
  NSMutableSet *seen=[NSMutableSet new];NSUInteger hits=0;for(NSUInteger i=0;i<sizeof(targets)/sizeof(targets[0]);i++){Class c=objc_getClass(targets[i]);if(!c)continue;NSString *name=NSStringFromClass(c);if([seen containsObject:name])continue;[seen addObject:name];if(viewHook(targets[i])){hits++;[installedGlass addObject:name];}}
- installInstantTab();installInstantPile();
+ installInstantTab();installInstantPile();installInstantCornerPeek();
  [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){refreshInstant();}];
  BOOL locked=chatHook("MSGThreadViewController");if(!locked)locked=chatHook("HCHKitChatScreen.HCHKitChatViewController");
- NSLog(@"[LEM Mod Beta10InstantV4] glass=%lu chat=%d",(unsigned long)hits,locked);
+ NSLog(@"[LEM Mod Beta10InstantV5] glass=%lu chat=%d",(unsigned long)hits,locked);
  });}
