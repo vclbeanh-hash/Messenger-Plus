@@ -1,7 +1,7 @@
-name: LEM Mod Beta 10
+name: LEM Beta 10 Instant
 on:
   push:
-    branches: [lem-beta2-build]
+    branches: [lem-beta10-instant]
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,6 +19,6 @@ jobs:
           otool -L out/LemExtras.dylib
       - uses: actions/upload-artifact@v4
         with:
-          name: LemExtras-Beta10
+          name: LemExtras-Beta10-Instant
           path: out/LemExtras.dylib
           if-no-files-found: error
