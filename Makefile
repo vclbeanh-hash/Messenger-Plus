@@ -34,6 +34,7 @@ MessengerPlus_FILES = \
 	src/Features/AppChrome/LEMChatGlass.m \
 	src/Features/AppChrome/LEMHeaderMenuGlass.m \
 	src/Features/AppChrome/LEMWallpaper.m \
+	src/Features/AppChrome/LEMChatWallpaper.m \
 	src/Features/AppChrome/LEMGlassControls.m \
 	src/Features/AppChrome/LEMClean.m \
 	src/Features/Privacy/LEMPrivacyPro.m \
