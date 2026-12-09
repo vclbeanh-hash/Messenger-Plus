@@ -25,6 +25,9 @@
 #import "LEMWallpaper.h"
 extern NSString *LEMChatGlassReport(void);
 extern NSString *LEMHeaderMenuReport(void);
+extern void LEMArmUIPick(void);
+extern void LEMClearUIPick(void);
+extern NSString *LEMUIPickReport(void);
 #import "MSGPResources.h"
 #import "MSGPAlert.h"
 #import "MSGPSheet.h"
@@ -71,6 +74,8 @@ static NSString *const kActionTabBarStyle   = @"tabBarStyle";
 static NSString *const kActionWordmark = @"lemWordmark";
 static NSString *const kActionLEMWallpaper = @"lemWallpaper";
 static NSString *const kActionLEMDiagnostics = @"lemDiagnostics";
+static NSString *const kActionLEMUIPick = @"lemUIPick";
+static NSString *const kActionLEMUIClear = @"lemUIClear";
 static NSString *const kLEMWordmarkText = @"lem.customWordmark";
 static NSString *const kLEMWordmarkColor = @"lem.customWordmarkColor";
 static NSString *const kActionWordmarkColor = @"lemWordmarkColor";
@@ -725,6 +730,9 @@ static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
                 MSGPActionRow(kActionLEMWallpaper, @"Ảnh nền tùy chỉnh", @"Chọn ảnh và chỉnh độ hiển thị, làm mờ, độ tối", @"photo.on.rectangle", NO),
             ]),
             MSGPSection(@"Chỉ ghi trạng thái giao diện, không ghi nội dung chat hay tên liên hệ.", @[
+                MSGPSwitchRow(@"lem.instant.hide", @"Ẩn Ảnh tức thì", @"Ẩn nút nổi phía dưới bên phải nếu nhận diện được", @"eye.slash"),
+                MSGPActionRow(kActionLEMUIPick, @"Chạm nhận diện UI", @"Đóng cài đặt và chạm một lần vào giao diện cần kiểm tra", @"scope", NO),
+                MSGPActionRow(kActionLEMUIClear, @"Xóa mẫu nhận diện", @"Xóa dữ liệu chạm đang lưu trong bộ nhớ", @"trash", NO),
                 MSGPActionRow(kActionLEMDiagnostics, @"Sao chép chẩn đoán LEM Mod", @"Phiên bản, hook và trạng thái kính / ảnh nền", @"doc.on.doc", NO),
             ]),
         ]},
@@ -937,6 +945,10 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
         [self presentCacheSchedulePicker];
     } else if ([action isEqualToString:kActionLEMWallpaper]) {
         [self.navigationController pushViewController:LEMWallpaperSettings() animated:YES];
+    } else if ([action isEqualToString:kActionLEMUIPick]) {
+        [self dismissViewControllerAnimated:YES completion:^{ LEMArmUIPick(); }];
+    } else if ([action isEqualToString:kActionLEMUIClear]) {
+        LEMClearUIPick();
     } else if ([action isEqualToString:kActionLEMDiagnostics]) {
         [self presentLEMDiagnostics];
     } else if ([action isEqualToString:kActionWordmarkColor]) {
@@ -984,8 +996,8 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
 - (void)presentLEMDiagnostics {
     NSString *app = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?";
     NSString *build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?";
-    NSString *report = [NSString stringWithFormat:@"LEM Mod 1.0.2 • wallpaper beta 2\nMessenger %@ (%@) | %@\n%@\n%@\n%@\nTên riêng: %@ | màu riêng: %@",
-       app,build,NSProcessInfo.processInfo.operatingSystemVersionString,LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),
+    NSString *report = [NSString stringWithFormat:@"LEM Mod 1.0.2 • UI beta 3\nMessenger %@ (%@) | %@\n%@\n%@\n%@\n%@\nTên riêng: %@ | màu riêng: %@",
+       app,build,NSProcessInfo.processInfo.operatingSystemVersionString,LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMUIPickReport(),
        [MSGPPrefs.shared stringForKey:kLEMWordmarkText].length?@"ON":@"OFF",
        [MSGPPrefs.shared stringForKey:kLEMWordmarkColor].length?@"ON":@"OFF"];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Chẩn đoán LEM Mod" message:report preferredStyle:UIAlertControllerStyleAlert];
