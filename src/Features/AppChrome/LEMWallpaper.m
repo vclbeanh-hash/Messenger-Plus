@@ -20,6 +20,9 @@ static NSTimer *wallpaperTimer;
 static char kNeutralFill,kNeutralOpaque,kLayerFill,kLayerOpaque;
 static NSHashTable<CALayer *> *clearedLayers;
 static NSMutableOrderedSet<NSString *> *rowProbe;
+static NSHashTable<UIView *> *renderedBackings;
+static char kBackingAlpha;
+static NSUInteger segmentedCount=0;
 
 static NSURL *imageURL(void) {
     NSURL *base=[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
@@ -47,7 +50,13 @@ static void restoreNeutral(UIView *v){
     objc_setAssociatedObject(v,&kNeutralFill,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(v,&kNeutralOpaque,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
+static void restoreRendered(UIView *v){
+    NSNumber *old=objc_getAssociatedObject(v,&kBackingAlpha);
+    if(old){if(v.alpha<.001)v.alpha=old.doubleValue;objc_setAssociatedObject(v,&kBackingAlpha,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
+}
 static void restoreAll(void){
+    for(UIView *v in renderedBackings.allObjects)restoreRendered(v);
+    [renderedBackings removeAllObjects];segmentedCount=0;
     [wallpaperTimer invalidate];wallpaperTimer=nil;
     [activeLists removeAllObjects];
     for(CALayer *l in clearedLayers.allObjects){
@@ -140,9 +149,45 @@ static void clearBackingLayer(CALayer *layer,CGFloat minWidth,NSUInteger depth,N
     }
     for(CALayer *child in layer.sublayers)clearBackingLayer(child,minWidth,depth+1,budget);
 }
+// Explicit leaf backing from device diagnostics. Never hide the containing row.
+static BOOL isRowBacking(UIView *v,UIView *list){
+    if(![NSStringFromClass(v.class) isEqualToString:@"MDSBackgroundView"]||v.subviews.count)return NO;
+    CGRect f=[v convertRect:v.bounds toView:list];
+    if(f.size.width<list.bounds.size.width*.85||f.size.height<30||f.size.height>200)return NO;
+    for(UIView *p=v.superview;p&&p!=list;p=p.superview){
+        if([p isKindOfClass:UITableViewCell.class])return f.size.height<=p.bounds.size.height+2;
+        if([p isKindOfClass:UIControl.class])return NO;
+    }
+    return NO;
+}
+static void suppressBacking(UIView *v){
+    if(!objc_getAssociatedObject(v,&kBackingAlpha)){
+        objc_setAssociatedObject(v,&kBackingAlpha,@(v.alpha),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [renderedBackings addObject:v];
+    }
+    if(v.alpha>.001)v.alpha=0;
+}
+static void clearSegmented(UIView *v){
+    if(![NSStringFromClass(v.class) isEqualToString:@"MDSSegmentedControl"])return;
+    clear(v,&kOldListFill);
+    for(UIView *child in v.subviews){
+        if([child isKindOfClass:UICollectionView.class]){
+            UICollectionView *cv=(id)child;clear(cv,&kOldListFill);
+            if(cv.backgroundView)clear(cv.backgroundView,&kOldListFill);
+            for(UIView *b in cv.subviews){
+                if([b isKindOfClass:UICollectionViewCell.class]||[b isKindOfClass:UIControl.class]||b.subviews.count)continue;
+                if(b.bounds.size.width>=cv.bounds.size.width*.9&&b.bounds.size.height>=cv.bounds.size.height*.8&&[NSStringFromClass(b.class) isEqualToString:@"MDSBackgroundView"])suppressBacking(b);
+            }
+        }else if(child.subviews.count==0&&[NSStringFromClass(child.class) isEqualToString:@"MDSBackgroundView"]&&child.bounds.size.width>=v.bounds.size.width*.9)suppressBacking(child);
+    }
+    segmentedCount++;
+}
 static void clearNeutral(UIView *v,UIView *list,NSUInteger depth,NSUInteger *budget){
-    if(!v||!*budget||depth>24||v.hidden||v.alpha<.01)return;
+    if(!v||!*budget||depth>24||v.hidden)return;
     (*budget)--;
+    if(isRowBacking(v,list)){suppressBacking(v);return;}
+    if(v.alpha<.01)return;
+    clearSegmented(v);
     if([v isKindOfClass:UILabel.class]||[v isKindOfClass:UIControl.class]||[v isKindOfClass:UIVisualEffectView.class]||[v isKindOfClass:UITextView.class]||[v isKindOfClass:UITextField.class])return;
     NSString *name=NSStringFromClass(v.class),*n=name.lowercaseString;
     if([n containsString:@"avatar"]||[n containsString:@"badge"]||[n containsString:@"reaction"]||[n containsString:@"separator"]||[n containsString:@"highlight"]||[n containsString:@"selected"]||[n containsString:@"glass"])return;
@@ -189,6 +234,11 @@ static void clearList(UIView *list,UIView *root){
 }
 static void updateListSurfaces(void){
     if(updating||![MSGPPrefs.shared boolForKey:KOn])return;
+    segmentedCount=0;
+    for(UIView *v in renderedBackings.allObjects){
+        BOOL inside=NO;for(UIView *list in activeLists.allObjects)if([v isDescendantOfView:list]){inside=YES;break;}
+        if(!inside){restoreRendered(v);[renderedBackings removeObject:v];}
+    }
     for(UIView *root in roots.allObjects){
         if(!root.window||root.hidden)continue;
         for(UIView *list in activeLists.allObjects){
@@ -231,7 +281,7 @@ void LEMApplyInboxWallpaper(UIView *wordmark){
     // Only clear the known inbox list and the path from header to its container.
     for(UIView *p=wordmark.superview;p&&p!=root;p=p.superview)clear(p,&kOldListFill);
     [activeLists removeAllObjects];
-    [fillProbe removeAllObjects];[rowProbe removeAllObjects];
+    [fillProbe removeAllObjects];[rowProbe removeAllObjects];segmentedCount=0;
     for(UIView *list in lists){[activeLists addObject:list];clearList(list,root);}
     if(!wallpaperTimer){
         wallpaperTimer=[NSTimer timerWithTimeInterval:.75 repeats:YES block:^(NSTimer *timer){updateListSurfaces();}];
@@ -241,8 +291,8 @@ void LEMApplyInboxWallpaper(UIView *wordmark){
     updating=NO;
 }
 NSString *LEMWallpaperReport(void){
-    return [NSString stringWithFormat:@"Ảnh nền: %@ | ảnh %@ | opacity %.0f%% | blur %.0f%% | tối %.0f%%\nInbox host: %@ | danh sách %lu | view nền %lu\nInbox probes: %@\nWallpaper cleared: %lu | %@\nBacking layers: %lu\nRow probes: %@",
-       [MSGPPrefs.shared boolForKey:KOn]?@"ON":@"OFF",[NSFileManager.defaultManager fileExistsAtPath:imageURL().path]?@"có":@"không",amount(KOpacity)*100,amount(KBlur)*100,amount(KDark)*100,lastRoot,(unsigned long)lastLists,(unsigned long)roots.count,[[listProbe array] componentsJoinedByString:@" | "],(unsigned long)cleared.count,[[fillProbe array] componentsJoinedByString:@" | "],(unsigned long)clearedLayers.count,[[rowProbe array] componentsJoinedByString:@" | "]];
+    return [NSString stringWithFormat:@"Ảnh nền: %@ | ảnh %@ | opacity %.0f%% | blur %.0f%% | tối %.0f%%\nInbox host: %@ | danh sách %lu | view nền %lu\nInbox probes: %@\nWallpaper cleared: %lu | %@\nBacking layers: %lu | rendered hidden %lu | segmented %lu\nRow probes: %@",
+       [MSGPPrefs.shared boolForKey:KOn]?@"ON":@"OFF",[NSFileManager.defaultManager fileExistsAtPath:imageURL().path]?@"có":@"không",amount(KOpacity)*100,amount(KBlur)*100,amount(KDark)*100,lastRoot,(unsigned long)lastLists,(unsigned long)roots.count,[[listProbe array] componentsJoinedByString:@" | "],(unsigned long)cleared.count,[[fillProbe array] componentsJoinedByString:@" | "],(unsigned long)clearedLayers.count,(unsigned long)renderedBackings.count,(unsigned long)segmentedCount,[[rowProbe array] componentsJoinedByString:@" | "]];
 }
 static void refresh(void){
     for(UIView *w in wordmarks.allObjects)if(w.window){LEMApplyInboxWallpaper(w);return;}
@@ -250,7 +300,7 @@ static void refresh(void){
 }
 __attribute__((constructor)) static void boot(void){
     dispatch_async(dispatch_get_main_queue(), ^{
-        roots=[NSHashTable weakObjectsHashTable];wordmarks=[NSHashTable weakObjectsHashTable];cleared=[NSHashTable weakObjectsHashTable];listProbe=[NSMutableOrderedSet new];fillProbe=[NSMutableOrderedSet new];activeLists=[NSHashTable weakObjectsHashTable];clearedLayers=[NSHashTable weakObjectsHashTable];rowProbe=[NSMutableOrderedSet new];
+        roots=[NSHashTable weakObjectsHashTable];wordmarks=[NSHashTable weakObjectsHashTable];cleared=[NSHashTable weakObjectsHashTable];listProbe=[NSMutableOrderedSet new];fillProbe=[NSMutableOrderedSet new];activeLists=[NSHashTable weakObjectsHashTable];clearedLayers=[NSHashTable weakObjectsHashTable];rowProbe=[NSMutableOrderedSet new];renderedBackings=[NSHashTable weakObjectsHashTable];
         [NSNotificationCenter.defaultCenter addObserverForName:MSGPSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){refresh();}];
     });
 }
