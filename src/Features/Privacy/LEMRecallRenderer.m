@@ -174,8 +174,12 @@ static NSDictionary *bindingFor(id value){
         else if(isExactModel(value))m=value;
         else {NSUInteger budget=20;m=findModel(value,0,&budget);}
         if(!m)return nil;
-        BOOL unsent=readBool(m,@"isUnsent")&&readLong(m,@"unsentTimestampMs")>0;
-        if(!unsent)return @{@"confirmed":@NO};
+        BOOL flag=readBool(m,@"isUnsent");
+        BOOL stamp=readLong(m,@"unsentTimestampMs")>0;
+        // Record state combinations, without logging message text, IDs or timestamps.
+        NSString *state=flag?(stamp?@"flag1_stamp1":@"flag1_stamp0"):(stamp?@"flag0_stamp1":@"flag0_stamp0");
+        BOOL unsent=flag&&stamp;
+        if(!unsent)return @{@"confirmed":@NO,@"state":state};
         // Report exact eligibility failures without exporting any message text or identifiers.
         NSMutableArray<NSString *> *reasons=[NSMutableArray new];
         for(NSString *flag in @[@"isSentByViewer",@"hasAttachment",@"hasXmaAttachment",@"isAdminMessage",@"isFiltered",@"isPlaceholder",@"shouldHideMessageForViewer"])if(readBool(m,flag))[reasons addObject:flag];
@@ -184,11 +188,11 @@ static NSDictionary *bindingFor(id value){
         if(readLong(m,@"messageExpireTimestampMs")>0)[reasons addObject:@"expireTimestamp"];
         if(readInt(m,@"messageRemainingVisibleTimespanMs")>0)[reasons addObject:@"remainingTimespan"];
         if(getter(modelClass,@"isUnreadablePlaceholder",'B')&&readBool(m,@"isUnreadablePlaceholder"))[reasons addObject:@"unreadablePlaceholder"];
-        if(reasons.count){for(NSString *reason in reasons)countRecallReason(reason);return @{@"confirmed":@YES};}
+        if(reasons.count){for(NSString *reason in reasons)countRecallReason(reason);return @{@"confirmed":@YES,@"state":state};}
         NSArray *key=messageKey(m);
-        if(!key){countRecallReason(@"invalidIdentity");return @{@"confirmed":@YES};}
+        if(!key){countRecallReason(@"invalidIdentity");return @{@"confirmed":@YES,@"state":state};}
         countRecallReason(@"eligibleIdentity");
-        return @{@"confirmed":@YES,@"key":key};
+        return @{@"confirmed":@YES,@"key":key,@"state":state};
     }@catch(__unused NSException *e){return nil;}
 }
 
@@ -342,7 +346,7 @@ static void installRenderer(void){
             NSDictionary *binding=bindingFor(input);if(!binding)binding=bindingFor(vm);
             @synchronized(viewModels){
                 generated++;
-                if(vm)providerNonNil++;
+                if(vm){providerNonNil++;countRecallReason([@"vm_" stringByAppendingString:binding[@"state"]?:@"no_model"]);}
                 if([binding[@"confirmed"] boolValue])providerUnsentInput++;
                 if(vm){@try{
                     NSDictionary *previous=[viewModels objectForKey:vm];
@@ -381,6 +385,16 @@ static void installRenderer(void){
             if(binding&&mapped[@"confirmed"]!=nil&&![binding isEqual:mapped])binding=nil;
             logShape(@"Provider view",view);logShape(@"Binding params",params);
             if(!root)return;
+            if([NSStringFromClass(object_getClass(root)) isEqualToString:@"MSGTombstoneView"]&&getter(object_getClass(root),@"titleLabel",'@')){
+                @try{
+                    id title=readObject(root,@"titleLabel");
+                    if([title isKindOfClass:UILabel.class]){
+                        BOOL nativeRecall=looksUnsent(((UILabel *)title).text);
+                        if(nativeRecall)countRecallReason([@"native_recall_" stringByAppendingString:binding[@"state"]?:@"unmapped"]);
+                        else countRecallReason(@"native_other_tombstone");
+                    }
+                }@catch(__unused NSException *e){countRecallReason(@"native_label_error");}
+            }
             if([NSStringFromClass(object_getClass(root)) isEqualToString:@"MSGTombstoneView"]&&getter(object_getClass(root),@"isSelfSent",'B')){
                 @try{if(readBool(root,@"isSelfSent")){countRecallReason(@"viewSelfSent");if([binding[@"confirmed"] boolValue])binding=@{@"confirmed":@YES};}}@catch(__unused NSException *e){binding=nil;}
             }
