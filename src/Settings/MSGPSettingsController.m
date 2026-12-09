@@ -67,6 +67,8 @@ static NSString *const kActionCacheSchedule = @"cacheSchedule";
 static NSString *const kActionTabBarStyle   = @"tabBarStyle";
 static NSString *const kActionWordmark = @"lemWordmark";
 static NSString *const kLEMWordmarkText = @"lem.customWordmark";
+static NSString *const kLEMWordmarkColor = @"lem.customWordmarkColor";
+static NSString *const kActionWordmarkColor = @"lemWordmarkColor";
 static NSString *const kActionWelcome    = @"welcome";
 static NSString *const kActionCheckUpdate = @"checkUpdate";
 static NSString *const kActionLogExport  = @"logExport";
@@ -484,7 +486,8 @@ static UIImage *MSGPScaledIcon(UIImage *image, CGFloat side) {
                            [row[kRowKey] isEqualToString:kActionAppIcon] ||
                            [row[kRowKey] isEqualToString:kActionLanguage] ||
                            [row[kRowKey] isEqualToString:kActionWelcome] ||
-                           [row[kRowKey] isEqualToString:kActionWordmark];
+                           [row[kRowKey] isEqualToString:kActionWordmark] ||
+                           [row[kRowKey] isEqualToString:kActionWordmarkColor];
         if (showChevron) {
             UIImageView *chevron = [[UIImageView alloc] initWithImage:
                 [UIImage msgp_symbolNamed:(isPicker ? @"chevron.up.chevron.down" : @"chevron.right")
@@ -712,6 +715,7 @@ static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
                 MSGPTabBarStyleRow(),
                 MSGPActionRow(kActionWordmark, @"Đổi chữ Messenger",
                               @"Tùy chỉnh chữ ở đầu danh sách tin nhắn", @"textformat", NO),
+                MSGPActionRow(kActionWordmarkColor, @"Màu chữ Messenger", @"Chọn màu hoặc nhập HEX", @"paintpalette", NO),
                 MSGPSwitchRow(@"lem.chat.nativeGlass", @"Liquid Glass đoạn chat",
                               @"Kính Apple cho ô nhập, bong bóng, header và menu tin nhắn", @"sparkles"),
             ]),
@@ -912,6 +916,8 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
         [self clearCache];
     } else if ([action isEqualToString:kActionCacheSchedule]) {
         [self presentCacheSchedulePicker];
+    } else if ([action isEqualToString:kActionWordmarkColor]) {
+        [self presentLEMWordmarkColorPicker];
     } else if ([action isEqualToString:kActionWordmark]) {
         [self presentLEMWordmarkEditor];
     } else if ([action isEqualToString:kActionTabBarStyle]) {
@@ -952,6 +958,56 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
     [self reloadCurrentCategory];
 }
 
+- (void)presentLEMWordmarkHexEditor {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Màu HEX"
+        message:@"Nhập mã 6 ký tự, ví dụ #C7A054." preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"#C7A054";
+        field.text = [MSGPPrefs.shared stringForKey:kLEMWordmarkColor];
+        field.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    __weak UIAlertController *weakAlert = alert;
+    __weak __typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Lưu" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSString *hex = [weakAlert.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if ([hex hasPrefix:@"#"]) hex = [hex substringFromIndex:1];
+        if (hex.length != 6 || [hex rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"] invertedSet]].location != NSNotFound) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UIAlertController *error = [UIAlertController alertControllerWithTitle:@"Mã màu không hợp lệ" message:@"Hãy nhập 6 ký tự HEX." preferredStyle:UIAlertControllerStyleAlert];
+                [error addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+                [weakSelf presentViewController:error animated:YES completion:nil];
+            });
+            return;
+        }
+        [MSGPPrefs.shared setString:[@"#" stringByAppendingString:hex.uppercaseString] forKey:kLEMWordmarkColor];
+        [MSGPPrefs.shared commit];
+        [weakSelf reloadCurrentCategory];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)presentLEMWordmarkColorPicker {
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Màu chữ Messenger" message:@"Chỉ thay đổi chữ ở đầu danh sách chat." preferredStyle:UIAlertControllerStyleActionSheet];
+    NSArray *presets = @[@[@"Mặc định theo hệ thống", @""], @[@"Xanh Messenger", @"#168AFF"], @[@"Hồng Sakura", @"#FFB7D5"], @[@"Tím pastel", @"#C4A5FF"], @[@"Vàng champagne", @"#E2C89A"], @[@"Xanh ngọc", @"#75E6D1"], @[@"Trắng bạc", @"#E6E9EF"]];
+    __weak __typeof(self) weakSelf = self;
+    for (NSArray *preset in presets) {
+        [sheet addAction:[UIAlertAction actionWithTitle:preset[0] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            NSString *hex = preset[1];
+            [MSGPPrefs.shared setString:hex.length ? hex : nil forKey:kLEMWordmarkColor];
+            [MSGPPrefs.shared commit];
+            [weakSelf reloadCurrentCategory];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Nhập mã HEX…" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf presentLEMWordmarkHexEditor]; });
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = self.view;
+    sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 0, 0);
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
 - (void)presentLEMWordmarkEditor {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Đổi chữ Messenger"
         message:@"Nhập tên của anh, tối đa 24 ký tự. Để trống để dùng logo gốc."
@@ -977,6 +1033,7 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Khôi phục chữ gốc" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         [MSGPPrefs.shared setString:nil forKey:kLEMWordmarkText];
+        [MSGPPrefs.shared setString:nil forKey:kLEMWordmarkColor];
         [MSGPPrefs.shared commit];
         [weakSelf reloadCurrentCategory];
     }]];
