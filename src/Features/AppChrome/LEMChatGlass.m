@@ -217,8 +217,10 @@ static void fixBubbleBacking(UIView *root,UIView *surface,CGFloat radius){
  [activeGlass addObject:@"bubble:roundedBacking"];
  }
 }
+extern void LEMObserveChatComposer(UIView *v);
 static void applyGlass(UIView *v){
  NSString *name=NSStringFromClass(v.class);BOOL bubble=bubbleName(name);
+ if(!bubble&&([name isEqualToString:@"LSComposerTextViewStackView"]||[name isEqualToString:@"MSGThreadComposerBarPillView"]))LEMObserveChatComposer(v);
  if(!enabled(bubble)){removeGlass(v);return;}
  
  if(!v.window||v.hidden||v.bounds.size.width<24||v.bounds.size.height<19||v.bounds.size.height>(bubble?180:100))return;
