@@ -104,6 +104,8 @@ NSString *LEMVerifiedChatIdentity(UIViewController *vc){return individualIdentit
 extern void LEMChatWallpaperAttach(UIViewController *vc);
 extern void LEMChatWallpaperApply(UIViewController *vc);
 extern void LEMChatWallpaperRestore(UIViewController *vc);
+extern void LEMChatHeaderApply(UIViewController *vc);
+extern void LEMChatHeaderRestore(UIViewController *vc);
 static NSArray *individualLocks(void){return [D() arrayForKey:PL]?:@[];}
 static BOOL lockCandidateMatches(NSArray *locks,NSString *account,NSInteger box,id query,UIViewController *vc){
  NSMutableArray *keys=[NSMutableArray new];
@@ -242,6 +244,7 @@ static BOOL chatHook(const char *name){
  class_addMethod(c,NSSelectorFromString(@"lemRetryFaceID:"),(IMP)retry,"v@:@");class_addMethod(c,NSSelectorFromString(@"lemIndividualLock:"),(IMP)changeIndividual,"v@:@");
  SEL disappear=@selector(viewWillDisappear:);Method dm=class_getInstanceMethod(c,disappear);if(dm){IMP old=method_getImplementation(dm);installIMP(c,disappear,imp_implementationWithBlock(^(UIViewController *vc,BOOL animated){
  BOOL leaving=vc.isMovingFromParentViewController||vc.isBeingDismissed||vc.navigationController.isBeingDismissed||(vc.navigationController&&vc.navigationController.topViewController!=vc);
+ LEMChatHeaderRestore(vc);
  if(leaving){lockResetVisit(vc);LEMChatWallpaperRestore(vc);}
  ((void(*)(id,SEL,BOOL))old)(vc,disappear,animated);
  }),dm);}
@@ -258,14 +261,14 @@ static BOOL chatHook(const char *name){
  if(vc.viewIfLoaded.window){LEMChatWallpaperApply(vc);cover(vc);auth(vc);lockRefreshPending(vc,objc_getAssociatedObject(vc,&kLockVisit),32);}
  }),qm);
  }
- SEL layout=@selector(viewDidLayoutSubviews);Method lm=class_getInstanceMethod(c,layout);if(lm){IMP oldLayout=method_getImplementation(lm);installIMP(c,layout,imp_implementationWithBlock(^(UIViewController *vc){((void(*)(id,SEL))oldLayout)(vc,layout);if(vc.viewIfLoaded.window)LEMChatWallpaperApply(vc);}),lm);}
+ SEL layout=@selector(viewDidLayoutSubviews);Method lm=class_getInstanceMethod(c,layout);if(lm){IMP oldLayout=method_getImplementation(lm);installIMP(c,layout,imp_implementationWithBlock(^(UIViewController *vc){((void(*)(id,SEL))oldLayout)(vc,layout);if(vc.viewIfLoaded.window){LEMChatWallpaperApply(vc);LEMChatHeaderApply(vc);}}),lm);}
  SEL before=@selector(viewWillAppear:),after=@selector(viewDidAppear:);
  Method m=class_getInstanceMethod(c,before),n=class_getInstanceMethod(c,after);if(!m||!n)return NO;
  IMP prev=method_getImplementation(m),next=method_getImplementation(n);
  installIMP(c,before,imp_implementationWithBlock(^(UIViewController *vc,BOOL animated){
  if(!objc_getAssociatedObject(vc,&kLockVisit)||vc.isMovingToParentViewController)lockResetVisit(vc);
  ((void(*)(id,SEL,BOOL))prev)(vc,before,animated);cover(vc);}),m);
- return installIMP(c,after,imp_implementationWithBlock(^(UIViewController *vc,BOOL animated){((void(*)(id,SEL,BOOL))next)(vc,after,animated);attachIndividual(vc);LEMChatWallpaperAttach(vc);LEMChatWallpaperApply(vc);cover(vc);auth(vc);lockRefreshPending(vc,objc_getAssociatedObject(vc,&kLockVisit),32);}),n);
+ return installIMP(c,after,imp_implementationWithBlock(^(UIViewController *vc,BOOL animated){((void(*)(id,SEL,BOOL))next)(vc,after,animated);attachIndividual(vc);LEMChatWallpaperAttach(vc);LEMChatWallpaperApply(vc);LEMChatHeaderApply(vc);cover(vc);auth(vc);lockRefreshPending(vc,objc_getAssociatedObject(vc,&kLockVisit),32);}),n);
 }
 
 static NSMapTable<UIWindow *,UIView *> *snapshotCovers;
