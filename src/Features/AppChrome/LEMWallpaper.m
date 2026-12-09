@@ -13,6 +13,7 @@ static CGFloat cachedBlur=-1;
 static NSString *lastRoot=@"none";
 static NSUInteger lastLists=0;
 static BOOL updating=NO;
+static NSMutableOrderedSet<NSString *> *listProbe;
 
 static NSURL *imageURL(void) {
     NSURL *base=[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
@@ -60,15 +61,30 @@ static UIImage *processedImage(void){
     }
     cachedImage=img;return img;
 }
+static BOOL inboxClass(NSString *n){
+    n=n.lowercaseString;
+    return [n containsString:@"threadlist"]||[n containsString:@"inbox"]||[n containsString:@"chatlist"]||[n containsString:@"threadrow"]||[n containsString:@"threadcell"]||[n containsString:@"conversationrow"]||[n containsString:@"conversationcell"];
+}
+static BOOL containsInboxRows(UIView *v,NSUInteger depth,NSUInteger *budget){
+    if(!*budget||depth>7||v.hidden)return NO;
+    (*budget)--;
+    if(inboxClass(NSStringFromClass(v.class)))return YES;
+    for(UIView *sub in v.subviews)if(containsInboxRows(sub,depth+1,budget))return YES;
+    return NO;
+}
 static BOOL inboxList(UIView *v,UIView *root){
     if(![v isKindOfClass:UIScrollView.class])return NO;
     CGRect r=[v convertRect:v.bounds toView:root];
-    if(r.size.width<root.bounds.size.width*.8 || r.size.height<root.bounds.size.height*.42)return NO;
-    for(UIView *p=v;p && p!=root;p=p.superview){
-        NSString *n=NSStringFromClass(p.class).lowercaseString;
-        if([n containsString:@"threadlist"]||[n containsString:@"inbox"]||[n containsString:@"chatlist"])return YES;
+    if(listProbe.count<18&&r.size.width>=root.bounds.size.width*.60&&r.size.height>=100){
+        [listProbe addObject:[NSString stringWithFormat:@"%@ %.0fx%.0f parent:%@ root:%@",NSStringFromClass(v.class),r.size.width,r.size.height,NSStringFromClass(v.superview.class),NSStringFromClass(root.class)]];
     }
-    return NO;
+    if(r.size.width<root.bounds.size.width*.78 || r.size.height<root.bounds.size.height*.34)return NO;
+    for(UIView *p=v;p;p=p.superview){
+        if(inboxClass(NSStringFromClass(p.class)))return YES;
+        if(p==root)break;
+    }
+    NSUInteger budget=500;
+    return containsInboxRows(v,0,&budget);
 }
 static void findLists(UIView *root,UIView *v,NSMutableArray<UIView *> *lists,NSUInteger depth,NSUInteger *budget){
     if(!*budget||depth>16||v.hidden||v.alpha<.01||[v isKindOfClass:UIVisualEffectView.class])return;
@@ -94,6 +110,7 @@ void LEMApplyInboxWallpaper(UIView *wordmark){
     if(![MSGPPrefs.shared boolForKey:KOn]||!wordmark.window||wordmark.hidden){restoreAll();return;}
     UIImage *img=processedImage();if(!img){restoreAll();return;}
     UIView *root=nil;NSMutableArray<UIView *> *lists=nil;
+    [listProbe removeAllObjects];
     for(UIView *p=wordmark.superview;p&&p!=wordmark.window;p=p.superview){
         if(p.bounds.size.width<wordmark.window.bounds.size.width*.85||p.bounds.size.height<wordmark.window.bounds.size.height*.60)continue;
         NSMutableArray *hits=[NSMutableArray array];NSUInteger budget=1800;findLists(p,p,hits,0,&budget);
@@ -126,8 +143,8 @@ void LEMApplyInboxWallpaper(UIView *wordmark){
     updating=NO;
 }
 NSString *LEMWallpaperReport(void){
-    return [NSString stringWithFormat:@"Ảnh nền: %@ | ảnh %@ | opacity %.0f%% | blur %.0f%% | tối %.0f%%\nInbox host: %@ | danh sách %lu | view nền %lu",
-       [MSGPPrefs.shared boolForKey:KOn]?@"ON":@"OFF",[NSFileManager.defaultManager fileExistsAtPath:imageURL().path]?@"có":@"không",amount(KOpacity)*100,amount(KBlur)*100,amount(KDark)*100,lastRoot,(unsigned long)lastLists,(unsigned long)roots.count];
+    return [NSString stringWithFormat:@"Ảnh nền: %@ | ảnh %@ | opacity %.0f%% | blur %.0f%% | tối %.0f%%\nInbox host: %@ | danh sách %lu | view nền %lu\nInbox probes: %@",
+       [MSGPPrefs.shared boolForKey:KOn]?@"ON":@"OFF",[NSFileManager.defaultManager fileExistsAtPath:imageURL().path]?@"có":@"không",amount(KOpacity)*100,amount(KBlur)*100,amount(KDark)*100,lastRoot,(unsigned long)lastLists,(unsigned long)roots.count,[[listProbe array] componentsJoinedByString:@" | "]];
 }
 static void refresh(void){
     for(UIView *w in wordmarks.allObjects)if(w.window){LEMApplyInboxWallpaper(w);return;}
@@ -135,7 +152,7 @@ static void refresh(void){
 }
 __attribute__((constructor)) static void boot(void){
     dispatch_async(dispatch_get_main_queue(), ^{
-        roots=[NSHashTable weakObjectsHashTable];wordmarks=[NSHashTable weakObjectsHashTable];cleared=[NSHashTable weakObjectsHashTable];
+        roots=[NSHashTable weakObjectsHashTable];wordmarks=[NSHashTable weakObjectsHashTable];cleared=[NSHashTable weakObjectsHashTable];listProbe=[NSMutableOrderedSet new];
         [NSNotificationCenter.defaultCenter addObserverForName:MSGPSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){refresh();}];
     });
 }
