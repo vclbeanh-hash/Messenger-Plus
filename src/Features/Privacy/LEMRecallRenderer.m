@@ -23,6 +23,8 @@ static NSUInteger captured,cacheHits,generated,bound,confirmed,shown,markerOnly,
 static NSUInteger textReads,eligibleReads,blockedShape,blockedIdentity,blockedOrdinary,providerNonNil,providerUnsentInput;
 static BOOL threadProviderHook;
 static NSUInteger createdViews,bindWithKey,bindCacheAvailable;
+static NSMutableDictionary<NSString *,NSNumber *> *recallRejects;
+static void countRecallReason(NSString *reason){@synchronized(recallRejects){recallRejects[reason]=@([recallRejects[reason] unsignedIntegerValue]+1);}}
 static NSString *rendererClassName=@"MSGMessageRowTombstoneComponentProvider";
 static NSMutableSet<NSString *> *seenShapeRoles;
 static NSString *modelShapeFailure=@"Chưa kiểm tra";
@@ -174,8 +176,19 @@ static NSDictionary *bindingFor(id value){
         if(!m)return nil;
         BOOL unsent=readBool(m,@"isUnsent")&&readLong(m,@"unsentTimestampMs")>0;
         if(!unsent)return @{@"confirmed":@NO};
-        NSArray *key=ordinary(m,YES)?messageKey(m):nil;
-        return key?@{@"confirmed":@YES,@"key":key}:@{@"confirmed":@YES};
+        // Report exact eligibility failures without exporting any message text or identifiers.
+        NSMutableArray<NSString *> *reasons=[NSMutableArray new];
+        for(NSString *flag in @[@"isSentByViewer",@"hasAttachment",@"hasXmaAttachment",@"isAdminMessage",@"isFiltered",@"isPlaceholder",@"shouldHideMessageForViewer"])if(readBool(m,flag))[reasons addObject:flag];
+        if(readInt(m,@"messageVisibleTimespanSec")>0)[reasons addObject:@"visibleTimespan"];
+        if(readInt(m,@"messageEphemeralStatus")!=0)[reasons addObject:@"ephemeralStatus"];
+        if(readLong(m,@"messageExpireTimestampMs")>0)[reasons addObject:@"expireTimestamp"];
+        if(readInt(m,@"messageRemainingVisibleTimespanMs")>0)[reasons addObject:@"remainingTimespan"];
+        if(getter(modelClass,@"isUnreadablePlaceholder",'B')&&readBool(m,@"isUnreadablePlaceholder"))[reasons addObject:@"unreadablePlaceholder"];
+        if(reasons.count){for(NSString *reason in reasons)countRecallReason(reason);return @{@"confirmed":@YES};}
+        NSArray *key=messageKey(m);
+        if(!key){countRecallReason(@"invalidIdentity");return @{@"confirmed":@YES};}
+        countRecallReason(@"eligibleIdentity");
+        return @{@"confirmed":@YES,@"key":key};
     }@catch(__unused NSException *e){return nil;}
 }
 
@@ -222,6 +235,9 @@ static void applyRenderer(UIView *root){
     if(old&&(!l||!(l==root||[l isDescendantOfView:root])||![l.text isEqual:old.nativeText])){
         // Reuse or native text changed: never show the old cached message.
         restoreRenderer(root);objc_setAssociatedObject(root,&kBinding,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);return;
+    }
+    if(!l&&[NSStringFromClass(object_getClass(root)) isEqualToString:@"MSGTombstoneView"]&&getter(object_getClass(root),@"titleLabel",'@')){
+        @try{id title=readObject(root,@"titleLabel");if([title isKindOfClass:UILabel.class]&&[title isDescendantOfView:root])l=title;}@catch(__unused NSException *e){}
     }
     if(!l){
         NSMutableArray<UILabel *> *labels=[NSMutableArray new];NSUInteger budget=100;
@@ -365,6 +381,9 @@ static void installRenderer(void){
             if(binding&&mapped[@"confirmed"]!=nil&&![binding isEqual:mapped])binding=nil;
             logShape(@"Provider view",view);logShape(@"Binding params",params);
             if(!root)return;
+            if([NSStringFromClass(object_getClass(root)) isEqualToString:@"MSGTombstoneView"]&&getter(object_getClass(root),@"isSelfSent",'B')){
+                @try{if(readBool(root,@"isSelfSent")){countRecallReason(@"viewSelfSent");if([binding[@"confirmed"] boolValue])binding=@{@"confirmed":@YES};}}@catch(__unused NSException *e){binding=nil;}
+            }
             if(binding&&[binding[@"confirmed"] boolValue]){
                 confirmed++;
                 NSArray *key=binding[@"key"];if(key){bindWithKey++;@synchronized(textCache){if(captureActive&&textCache[key])bindCacheAvailable++;}}
@@ -383,6 +402,8 @@ NSString *LEMRecallRendererReport(void){
     NSString *extra;@synchronized(textCache){extra=[NSString stringWithFormat:@"Text reads %lu | eligible %lu | rejected type/empty %lu | rejected nonordinary %lu | rejected identity %lu",(unsigned long)textReads,(unsigned long)eligibleReads,(unsigned long)blockedShape,(unsigned long)blockedOrdinary,(unsigned long)blockedIdentity];}
     NSString *providerStats;@synchronized(viewModels){providerStats=[NSString stringWithFormat:@"Provider %@ | VM nonnil %lu | unsent input %lu | created views %lu",rendererClassName,(unsigned long)providerNonNil,(unsigned long)providerUnsentInput,(unsigned long)createdViews];}
     providerStats=[providerStats stringByAppendingFormat:@"\nConfirmed with key %lu | cache available at bind %lu",(unsigned long)bindWithKey,(unsigned long)bindCacheAvailable];
+    NSMutableArray<NSString *> *reasonLines=[NSMutableArray new];@synchronized(recallRejects){for(NSString *reason in [[recallRejects allKeys] sortedArrayUsingSelector:@selector(compare:)])[reasonLines addObject:[NSString stringWithFormat:@"%@=%@",reason,recallRejects[reason]]];}
+    providerStats=[providerStats stringByAppendingFormat:@"\nRecall eligibility (counts only): %@",[reasonLines componentsJoinedByString:@" | "]];
     NSArray *providers;@synchronized(actualProviders){providers=[actualProviders array];}
     return [NSString stringWithFormat:@"Model text hook %@ | shape %@ | Provider VM %@ | Provider bind %@\nRAM cache %@ | entries %lu | captured %lu | hits %lu\n%@\nVM generated %lu | bind %lu | confirmed unsent %lu | unmapped %lu | retained rendered %lu | marker rendered %lu | no unique label %lu\n%@\nThread provider probe %@\n%@\n%@",modelHook?@"YES":@"NO",modelShapeFailure,providerBuildHook?@"YES":@"NO",providerBindHook?@"YES":@"NO",active?@"ON":@"OFF",(unsigned long)n,(unsigned long)stored,(unsigned long)hits,extra,(unsigned long)g,(unsigned long)b,(unsigned long)confirmed,(unsigned long)unmapped,(unsigned long)shown,(unsigned long)markerOnly,(unsigned long)noLabel,providerStats,threadProviderHook?@"YES":@"NO",[providers componentsJoinedByString:@"\n"]?:@"",[shapes componentsJoinedByString:@"\n"]?:@""];
 }
@@ -390,7 +411,7 @@ __attribute__((constructor)) static void recallRendererBoot(void){
     dispatch_async(dispatch_get_main_queue(),^{
         textCache=[NSMutableDictionary new];
         viewModels=[[NSMapTable alloc]initWithKeyOptions:NSPointerFunctionsWeakMemory|NSPointerFunctionsObjectPointerPersonality valueOptions:NSPointerFunctionsStrongMemory capacity:64];
-        rendererViews=[NSHashTable weakObjectsHashTable];shapeLog=[NSMutableOrderedSet new];seenShapeRoles=[NSMutableSet new];actualProviders=[NSMutableOrderedSet new];
+        rendererViews=[NSHashTable weakObjectsHashTable];shapeLog=[NSMutableOrderedSet new];seenShapeRoles=[NSMutableSet new];actualProviders=[NSMutableOrderedSet new];recallRejects=[NSMutableDictionary new];
         refreshCaptureState(UIApplication.sharedApplication.applicationState==UIApplicationStateActive);installRenderer();
         for(NSNumber *delay in @[@1,@4,@12,@30])dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay.doubleValue*NSEC_PER_SEC)),dispatch_get_main_queue(),^{installRenderer();});
         NSTimer *timer=[NSTimer timerWithTimeInterval:.6 repeats:YES block:^(NSTimer *t){
