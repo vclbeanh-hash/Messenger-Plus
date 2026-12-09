@@ -11,7 +11,30 @@
 static NSString *const G=@"lem.chat.nativeGlass";
 static CGFloat glassAmount(NSString *key){return MAX(0,MIN(1,[MSGPPrefs.shared doubleForKey:key]));}
 static BOOL pureGlass(void){return [MSGPPrefs.shared boolForKey:@"lem.glass.pure"];}
-static char kGlass,kOriginal,kInnerOriginal,kLayerOriginal,kLayerApplied,kTint;
+static char kGlass,kOriginal,kInnerOriginal,kLayerOriginal,kLayerApplied,kTint,kSpringGesture;
+@interface LEMGlassSpring : NSObject <UIGestureRecognizerDelegate>
+- (void)tap:(UITapGestureRecognizer *)g;
+@end
+@implementation LEMGlassSpring
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other{return YES;}
+- (void)tap:(UITapGestureRecognizer *)g{
+ if(g.state!=UIGestureRecognizerStateRecognized||![MSGPPrefs.shared boolForKey:@"lem.glass.spring"])return;
+ UIVisualEffectView *fx=objc_getAssociatedObject(g.view,&kGlass);
+ if(!fx||UIAccessibilityIsReduceMotionEnabled())return;
+ fx.transform=CGAffineTransformMakeScale(.97,.97);
+ [UIView animateWithDuration:.38 delay:0 usingSpringWithDamping:.48 initialSpringVelocity:.7 options:UIViewAnimationOptionBeginFromCurrentState|UIViewAnimationOptionAllowUserInteraction animations:^{fx.transform=CGAffineTransformIdentity;} completion:nil];
+}
+@end
+static void springAttach(UIView *v){
+ UITapGestureRecognizer *g=objc_getAssociatedObject(v,&kSpringGesture);
+ if(![MSGPPrefs.shared boolForKey:@"lem.glass.spring"]){
+    if(g){[v removeGestureRecognizer:g];objc_setAssociatedObject(v,&kSpringGesture,nil,1);}return;
+ }
+ if(g)return;
+ static LEMGlassSpring *target;if(!target)target=[LEMGlassSpring new];
+ g=[[UITapGestureRecognizer alloc]initWithTarget:target action:@selector(tap:)];g.delegate=target;g.cancelsTouchesInView=NO;g.delaysTouchesBegan=NO;g.delaysTouchesEnded=NO;
+ [v addGestureRecognizer:g];objc_setAssociatedObject(v,&kSpringGesture,g,1);
+}
 
 static NSMutableOrderedSet<NSString *> *surfaceLog;
 static char kSurfaceAlpha,kClipState;
@@ -82,6 +105,7 @@ static void restoreClip(UIView *v){
  if(state){v.layer.cornerRadius=[state[0] doubleValue];v.layer.masksToBounds=[state[1] boolValue];objc_setAssociatedObject(v,&kClipState,nil,1);}
 }
 static void removeGlass(UIView *v){
+ UIGestureRecognizer *spring=objc_getAssociatedObject(v,&kSpringGesture);if(spring){[v removeGestureRecognizer:spring];objc_setAssociatedObject(v,&kSpringGesture,nil,1);}
  UIVisualEffectView *fx=objc_getAssociatedObject(v,&kGlass);if(fx){[fx removeFromSuperview];objc_setAssociatedObject(v,&kGlass,nil,1);}
  UIColor *old=objc_getAssociatedObject(v,&kOriginal);
  if(old&&[v.backgroundColor isEqual:UIColor.clearColor])v.backgroundColor=old;
@@ -227,6 +251,7 @@ static void applyGlass(UIView *v){
  }
  fx.frame=v.bounds;fx.layer.cornerRadius=bubble?(v.layer.cornerRadius>1?v.layer.cornerRadius:MIN(v.bounds.size.height*.5,18)):MIN(v.bounds.size.height*.5,30);
  fx.clipsToBounds=YES;
+ springAttach(v);
  fx.layer.borderWidth=glassAmount(@"lem.glass.edge")*.75;
  fx.layer.borderColor=[UIColor.whiteColor colorWithAlphaComponent:glassAmount(@"lem.glass.edge")*.40].CGColor;
  if(surface)fadeSurface(surface,bubble);
