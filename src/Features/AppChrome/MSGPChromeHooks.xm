@@ -18,6 +18,8 @@
 
 #import <objc/runtime.h>
 
+extern "C" void LEMApplyInboxHeaderGlass(UIView *wordmark);
+
 static const void *kMSGPWordmarkGestureKey = &kMSGPWordmarkGestureKey;
 
 #pragma mark - Settings gesture
@@ -59,6 +61,7 @@ static const void *kMSGPWordmarkGestureKey = &kMSGPWordmarkGestureKey;
 
 - (void)layoutSubviews {
     %orig;
+    LEMApplyInboxHeaderGlass(self);
 
     MSGP_GUARD(@"chrome",
         self.userInteractionEnabled = YES;
