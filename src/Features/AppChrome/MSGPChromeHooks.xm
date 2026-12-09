@@ -26,6 +26,24 @@ static const void *kMSGPWordmarkGestureKey = &kMSGPWordmarkGestureKey;
 
 // Replace only the inbox wordmark's artwork; preserve its frame and hit area.
 static NSString *const kLEMWordmarkText = @"lem.customWordmark";
+static NSString *const kLEMWordmarkColor = @"lem.customWordmarkColor";
+
+static UIColor *LEMWordmarkColor(UIView *view) {
+    NSString *hex = [MSGPPrefs.shared stringForKey:kLEMWordmarkColor];
+    if ([hex hasPrefix:@"#"]) hex = [hex substringFromIndex:1];
+    unsigned int rgb = 0;
+    if (hex.length == 6) {
+        NSScanner *scanner = [NSScanner scannerWithString:hex];
+        scanner.charactersToBeSkipped = nil;
+        if ([scanner scanHexInt:&rgb] && scanner.isAtEnd &&
+            [hex rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"] invertedSet]].location == NSNotFound) {
+            return [UIColor colorWithRed:((rgb >> 16) & 255)/255.0
+                 green:((rgb >> 8) & 255)/255.0 blue:(rgb & 255)/255.0 alpha:1];
+        }
+    }
+    return [UIColor.labelColor resolvedColorWithTraitCollection:view.traitCollection];
+}
+
 static char kLEMWordmarkLabel, kLEMWordmarkMask, kLEMOriginalMask;
 static NSHashTable<UIView *> *LEMWordmarks;
 
@@ -55,6 +73,7 @@ static void LEMUpdateWordmark(UIView *view) {
     [LEMWordmarks addObject:view];
     NSString *title = [[MSGPPrefs.shared stringForKey:kLEMWordmarkText]
         stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!title.length && [MSGPPrefs.shared stringForKey:kLEMWordmarkColor].length) title = @"messenger";
     if (!title.length || !view.superview || !view.window || view.hidden ||
         view.bounds.size.width < 20 || view.bounds.size.height < 12) {
         LEMRestoreWordmark(view); return;
@@ -87,7 +106,7 @@ static void LEMUpdateWordmark(UIView *view) {
     label.frame = [view convertRect:view.bounds toView:parent];
     label.text = title;
     label.font = [UIFont systemFontOfSize:MIN(32,MAX(18,view.bounds.size.height*.84)) weight:UIFontWeightHeavy];
-    label.textColor = [UIColor.labelColor resolvedColorWithTraitCollection:view.traitCollection];
+    label.textColor = LEMWordmarkColor(view);
     label.alpha = view.alpha;
     [CATransaction commit];
 }
