@@ -104,6 +104,9 @@ static NSString *chatHeaderProbe=@"Chưa mở chat";
 static NSUInteger chatTitleCount,chatCallsCount;
 static NSTimeInterval chatHeaderLast;
 static BOOL chatHeaderBusy;
+static __weak UIView *observedComposer;
+static __weak UIWindow *observedChatWindow;
+static NSString *composerProbe=@"Chưa nhận ô nhập";
 static BOOL chatHeaderEnabled(void){return enabled()&&[MSGPPrefs.shared boolForKey:ChatHeaderKey];}
 static void chatHeaderRemove(void){
     [chatTitleFX removeFromSuperview];chatTitleFX=nil;
@@ -176,14 +179,12 @@ static BOOL placeChatPill(UIView *a,UIView *b,UIWindow *w,BOOL title){
     fx.frame=f;fx.layer.cornerRadius=f.size.height*.5;
     return YES;
 }
-void LEMChatHeaderApply(UIViewController *vc){
-    if(!NSThread.isMainThread||chatHeaderBusy)return;
+static void applyHeaderInWindow(UIWindow *w,NSString *source){
+    if(!NSThread.isMainThread||chatHeaderBusy||!w)return;
     if(!chatHeaderEnabled()){chatHeaderRemove();return;}
-    if(!chatHeaderVisible(vc))return;
-    if(chatHeaderOwner!=vc){chatHeaderRemove();chatHeaderOwner=vc;chatHeaderLast=0;}
     NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;if(now-chatHeaderLast<.32)return;chatHeaderLast=now;chatHeaderBusy=YES;
     @try{
-        UIWindow *w=vc.viewIfLoaded.window;CGFloat sw=w.bounds.size.width;
+        CGFloat sw=w.bounds.size.width;
         CGRect band=CGRectMake(0,MAX(20,w.safeAreaInsets.top-6),sw,76);
         NSMutableArray *buttons=[NSMutableArray new],*titles=[NSMutableArray new],*avatars=[NSMutableArray new];
         NSMutableOrderedSet *probe=[NSMutableOrderedSet new];NSUInteger budget=3500;
@@ -211,8 +212,13 @@ void LEMChatHeaderApply(UIViewController *vc){
         if(!t){[chatTitleFX removeFromSuperview];chatTitleFX=nil;}
         if(!c){[chatCallsFX removeFromSuperview];chatCallsFX=nil;}
         chatTitleCount=t?1:0;chatCallsCount=c?1:0;
-        chatHeaderProbe=[NSString stringWithFormat:@"Title %d | Calls %d | candidates title %lu avatar %lu buttons %lu | %@ | %@",t,c,(unsigned long)titles.count,(unsigned long)avatars.count,(unsigned long)buttons.count,NSStringFromClass(vc.class),[[probe array] componentsJoinedByString:@" | "]];
+        chatHeaderProbe=[NSString stringWithFormat:@"Title %d | Calls %d | candidates title %lu avatar %lu buttons %lu | %@ | %@",t,c,(unsigned long)titles.count,(unsigned long)avatars.count,(unsigned long)buttons.count,source,[[probe array] componentsJoinedByString:@" | "]];
     }@finally{chatHeaderBusy=NO;}
+}
+void LEMChatHeaderApply(UIViewController *vc){
+    if(!chatHeaderVisible(vc))return;
+    if(chatHeaderOwner!=vc){chatHeaderOwner=vc;chatHeaderLast=0;}
+    applyHeaderInWindow(vc.viewIfLoaded.window,NSStringFromClass(vc.class));
 }
 // Match only Messenger/Meta message reaction and action menu surface classes.
 // Skip full-screen overlays, menu rows, system context menus and existing glass.
@@ -308,6 +314,7 @@ static BOOL pickArmed;
 static UIView *pickOverlay;
 static NSUInteger pickGeneration;
 static __weak UIViewController *debugChatOwner;
+static NSString *debugWindowProbe=@"Chưa gắn nút";
 static UIButton *debugChatButton;
 static UIView *pickToolbar,*pickOutline;
 static UILabel *pickStatus;
@@ -421,7 +428,7 @@ static void collectNearby(UIView *v,UIWindow *w,CGPoint pt,NSUInteger depth,NSUI
 @implementation LEMUIPickTarget
 - (void)cancel:(id)sender{pickStop();}
 - (void)copy:(id)sender{
-    UIPasteboard.generalPasteboard.string=[NSString stringWithFormat:@"LEM Live Debug 3.1\n%@\n%@",LEMHeaderMenuReport(),LEMUIPickHistory()];
+    UIPasteboard.generalPasteboard.string=[NSString stringWithFormat:@"LEM Live Debug 3.2\n%@\n%@",LEMHeaderMenuReport(),LEMUIPickHistory()];
     if(pickStatus)pickStatus.text=@"Đã sao chép";
 }
 - (void)move:(id)sender{pickToolbarTop=!pickToolbarTop;pickPlaceToolbar();}
@@ -506,43 +513,71 @@ void LEMArmUIPick(void){
 }
 void LEMChatDebugRestore(UIViewController *vc){
     if(vc!=debugChatOwner)return;
-    if(pickChatSession)pickStop();
-    [debugChatButton removeFromSuperview];debugChatButton=nil;debugChatOwner=nil;
+    debugChatOwner=nil; // Window shortcut is independent of the chat controller.
 }
-void LEMChatDebugApply(UIViewController *vc){
-    if(!NSThread.isMainThread||!vc.viewIfLoaded.window)return;
-    if(![MSGPPrefs.shared boolForKey:ChatDebugKey]||!chatHeaderVisible(vc)){
-        if(debugChatOwner==vc)LEMChatDebugRestore(vc);return;
+static UIWindow *debugMainWindow(void){
+    UIWindow *best=nil;CGFloat area=0;
+    for(UIWindow *w in lemWindows()){
+        if(!w.rootViewController)continue;
+        CGFloat a=w.bounds.size.width*w.bounds.size.height;
+        if(a>area||(a==area&&w.isKeyWindow)){best=w;area=a;}
     }
-    if(debugChatOwner!=vc){if(debugChatOwner)LEMChatDebugRestore(debugChatOwner);debugChatOwner=vc;}
-    UIView *host=vc.view;
+    return best;
+}
+static BOOL composerVisible(UIView *v){
+    UIWindow *w=v.window;if(!w||!w.rootViewController)return NO;
+    for(UIView *p=v;p;p=p.superview)if(p.hidden||p.alpha<.03)return NO;
+    CGRect f=[v convertRect:v.bounds toView:w];
+    return f.size.width>=80&&f.size.height>=18&&CGRectGetMidY(f)>w.bounds.size.height*.45&&CGRectIntersectsRect(f,w.bounds);
+}
+static void refreshWindowDebug(void){
+    UIWindow *w=debugMainWindow();
+    if(!w||![MSGPPrefs.shared boolForKey:ChatDebugKey]){
+        if(pickChatSession)pickStop();
+        [debugChatButton removeFromSuperview];debugChatButton=nil;debugWindowProbe=@"OFF hoặc chưa có cửa sổ";return;
+    }
     if(!debugChatButton){
         UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];
-        [b setImage:[UIImage systemImageNamed:@"scope"] forState:UIControlStateNormal];b.tintColor=UIColor.whiteColor;
-        b.backgroundColor=[UIColor.systemPinkColor colorWithAlphaComponent:.88];b.layer.cornerRadius=17;
-        b.accessibilityLabel=@"Nhận diện giao diện LEM";b.accessibilityHint=@"Chạm để chọn vị trí lỗi trong chat";
+        [b setTitle:@"UI" forState:UIControlStateNormal];[b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        b.titleLabel.font=[UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+        b.backgroundColor=UIColor.systemPinkColor;b.layer.cornerRadius=19;
+        b.accessibilityLabel=@"Nhận diện giao diện LEM";
         [b addTarget:pickTarget() action:@selector(chatStart:) forControlEvents:UIControlEventTouchUpInside];debugChatButton=b;
-        [host addSubview:b];
     }
-    debugChatButton.frame=CGRectMake(MAX(0,host.bounds.size.width-42),MAX(100,host.bounds.size.height*.43),34,34);
+    if(debugChatButton.superview!=w){[debugChatButton removeFromSuperview];[w addSubview:debugChatButton];}
+    debugChatButton.frame=CGRectMake(MAX(0,w.bounds.size.width-46),MAX(w.safeAreaInsets.top+90,w.bounds.size.height*.44),38,38);
     debugChatButton.hidden=pickArmed;
-    // Leave privacy covers and native modals above this button; do not reorder the host's views.
+    if(!pickArmed&&w.subviews.lastObject!=debugChatButton)[w bringSubviewToFront:debugChatButton];
+    debugWindowProbe=[NSString stringWithFormat:@"%@ %.0fx%.0f | hidden %d",NSStringFromClass(w.class),w.bounds.size.width,w.bounds.size.height,debugChatButton.hidden];
+}
+void LEMChatDebugApply(UIViewController *vc){debugChatOwner=vc;refreshWindowDebug();}
+void LEMObserveChatComposer(UIView *v){
+    if(!NSThread.isMainThread||!composerVisible(v))return;
+    observedComposer=v;observedChatWindow=v.window;
+    composerProbe=[NSString stringWithFormat:@"Composer %@ %.0fx%.0f",NSStringFromClass(v.class),v.bounds.size.width,v.bounds.size.height];
+    applyHeaderInWindow(v.window,composerProbe);
+}
+static void refreshObservedChat(void){
+    UIView *v=observedComposer;
+    if(v&&composerVisible(v)&&v.window==observedChatWindow){applyHeaderInWindow(v.window,composerProbe);}
+    else if(observedChatWindow){chatHeaderRemove();observedComposer=nil;observedChatWindow=nil;chatHeaderLast=0;}
 }
 void LEMClearUIPick(void){pickStop();lastUIPick=nil;[pickHistory removeAllObjects];}
 NSString *LEMUIPickHistory(void){return pickHistory.count? [pickHistory componentsJoinedByString:@"\n\n--- Mẫu tiếp theo ---\n"]: @"Chưa có mẫu chạm";}
 NSString *LEMUIPickReport(void){
-    return [NSString stringWithFormat:@"Ẩn Ảnh tức thì: %@ | active %lu | classes %@\nChạm UI: %@ | nút chat %@ | mẫu %lu\n%@",[MSGPPrefs.shared boolForKey:LEMHideInstantKey]?@"ON":@"OFF",(unsigned long)instantHidden.count,[[instantSeen array] componentsJoinedByString:@", "]?:@"",pickArmed?@"armed":@"idle",[MSGPPrefs.shared boolForKey:ChatDebugKey]?@"ON":@"OFF",(unsigned long)pickHistory.count,lastUIPick?:@"Chưa có mẫu chạm"];
+    return [NSString stringWithFormat:@"Ẩn Ảnh tức thì: %@ | active %lu | classes %@\nChạm UI: %@ | nút nổi %@ | mẫu %lu\nCửa sổ: %@\nComposer: %@\n%@",[MSGPPrefs.shared boolForKey:LEMHideInstantKey]?@"ON":@"OFF",(unsigned long)instantHidden.count,[[instantSeen array] componentsJoinedByString:@", "]?:@"",pickArmed?@"armed":@"idle",[MSGPPrefs.shared boolForKey:ChatDebugKey]?@"ON":@"OFF",(unsigned long)pickHistory.count,debugWindowProbe,composerProbe,lastUIPick?:@"Chưa có mẫu chạm"];
 }
 __attribute__((constructor)) static void LEMInspectorBoot(void){
     dispatch_async(dispatch_get_main_queue(),^{
         instantHidden=[NSHashTable weakObjectsHashTable];instantSeen=[NSMutableOrderedSet new];
         NSTimer *timer=[NSTimer timerWithTimeInterval:.8 repeats:YES block:^(NSTimer *t){
+            refreshWindowDebug();refreshObservedChat();
             if(![MSGPPrefs.shared boolForKey:LEMHideInstantKey])return;
             for(UIWindow *w in lemWindows())for(UIView *child in w.subviews)if(instantClass(child))instantApply(child);
         }];
         [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
-        [NSNotificationCenter.defaultCenter addObserverForName:MSGPSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){instantRefresh();if(debugChatOwner)LEMChatDebugApply(debugChatOwner);}];
-        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){instantRefresh();}];
+        [NSNotificationCenter.defaultCenter addObserverForName:MSGPSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){instantRefresh();refreshWindowDebug();refreshObservedChat();}];
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){instantRefresh();refreshWindowDebug();}];
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){pickStop();}];
     });
 }
