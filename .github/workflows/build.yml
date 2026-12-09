@@ -18,7 +18,7 @@ on:
       - ".github/ISSUE_TEMPLATE/**"
       - ".github/PULL_REQUEST_TEMPLATE.md"
   push:
-    branches: [main, lem-glass-v102, lem-ui-beta8]
+    branches: [main, lem-glass-v102, lem-ui-beta8, lem-ui-beta9-voice]
     paths-ignore:
       - "**.md"
       - "LICENSE"
@@ -50,6 +50,9 @@ jobs:
       - name: Set up Theos
         run: git clone --quiet --recursive https://github.com/theos/theos.git "$THEOS"
 
+      - name: Build offline voice dependencies
+        run: bash scripts/build-voice-deps.sh
+
       - name: Build
         run: python3 build.py --rootless --no-ipa
 
@@ -60,5 +63,6 @@ jobs:
           path: |
             packages/Messenger-Plus-v*.deb
             packages/Messenger-Plus-v*.zip
+            .voice-deps/licenses/*.txt
           if-no-files-found: error
           retention-days: 30
