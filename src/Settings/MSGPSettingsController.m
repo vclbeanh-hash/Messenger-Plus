@@ -737,6 +737,7 @@ static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
            kRowIcon : @"sparkles", kRowCategory : @[
             MSGPSection(@"Kính Apple cho giao diện chat, không phủ thêm tab bar hoặc tìm kiếm.", @[
                 MSGPSwitchRow(@"lem.chat.nativeGlass", @"Liquid Glass 2.0", @"Ô nhập, bong bóng, header và menu nhấn giữ", @"sparkles"),
+                MSGPSwitchRow(@"lem.glass.chatHeader", @"Kính tên và nút gọi", @"Hai cụm bo tròn ngang trong chat", @"capsule"),
                 MSGPSwitchRow(@"lem.glass.pure", @"Pure Glass", @"Giảm lớp màu của kính chat", @"drop"),
                 MSGPSwitchRow(@"lem.glass.spring", @"Đàn hồi kính khi chạm", @"Hiệu ứng thử nghiệm; tắt nếu ảnh hưởng thao tác", @"waveform.path"),
                 MSGPActionRow(kActionLEMGlass, @"Tùy chỉnh kính", @"Độ trong ô nhập, bong bóng và viền", @"slider.horizontal.3", NO),
@@ -1044,7 +1045,7 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
 }
 
 - (void)exportLEMDebug {
-    NSString *report=[NSString stringWithFormat:@"LEM UI Beta 9 • Debug\n%@\n%@\n%@\n%@\n%@\n%@\n%@\n%@",LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMChatWallpaperReport(),LEMCleanReport(),LEMPrivacyReport(),LEMUIPickHistory(),LEMVoiceReport()];
+    NSString *report=[NSString stringWithFormat:@"LEM UI Beta 9.2 • Debug\n%@\n%@\n%@\n%@\n%@\n%@\n%@\n%@",LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMChatWallpaperReport(),LEMCleanReport(),LEMPrivacyReport(),LEMUIPickHistory(),LEMVoiceReport()];
     NSURL *url=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"LEM-Debug-%@.txt",NSUUID.UUID.UUIDString]]];
     if(![report writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil])return;
     UIActivityViewController *share=[[UIActivityViewController alloc]initWithActivityItems:@[url] applicationActivities:nil];
@@ -1055,7 +1056,7 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
 - (void)presentLEMDiagnostics {
     NSString *app = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?";
     NSString *build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?";
-    NSString *report = [NSString stringWithFormat:@"LEM Mod 1.0.2 • UI beta 9\nMessenger %@ (%@) | %@\n%@\n%@\n%@\n%@\n%@\n%@\n%@\nTên riêng: %@ | màu riêng: %@",
+    NSString *report = [NSString stringWithFormat:@"LEM Mod 1.0.2 • UI beta 9.2\nMessenger %@ (%@) | %@\n%@\n%@\n%@\n%@\n%@\n%@\n%@\nTên riêng: %@ | màu riêng: %@",
        app,build,NSProcessInfo.processInfo.operatingSystemVersionString,LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMChatWallpaperReport(),LEMUIPickReport(),LEMCleanReport(),LEMPrivacyReport(),
        [MSGPPrefs.shared stringForKey:kLEMWordmarkText].length?@"ON":@"OFF",
        [MSGPPrefs.shared stringForKey:kLEMWordmarkColor].length?@"ON":@"OFF"];
