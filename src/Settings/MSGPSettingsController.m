@@ -22,6 +22,9 @@
 #import "MSGPUpdateChecker.h"
 #import "MSGPWelcomeController.h"
 #import "MSGPPrefs.h"
+#import "LEMWallpaper.h"
+extern NSString *LEMChatGlassReport(void);
+extern NSString *LEMHeaderMenuReport(void);
 #import "MSGPResources.h"
 #import "MSGPAlert.h"
 #import "MSGPSheet.h"
@@ -66,6 +69,8 @@ static NSString *const kActionClearCache = @"clearCache";
 static NSString *const kActionCacheSchedule = @"cacheSchedule";
 static NSString *const kActionTabBarStyle   = @"tabBarStyle";
 static NSString *const kActionWordmark = @"lemWordmark";
+static NSString *const kActionLEMWallpaper = @"lemWallpaper";
+static NSString *const kActionLEMDiagnostics = @"lemDiagnostics";
 static NSString *const kLEMWordmarkText = @"lem.customWordmark";
 static NSString *const kLEMWordmarkColor = @"lem.customWordmarkColor";
 static NSString *const kActionWordmarkColor = @"lemWordmarkColor";
@@ -487,7 +492,9 @@ static UIImage *MSGPScaledIcon(UIImage *image, CGFloat side) {
                            [row[kRowKey] isEqualToString:kActionLanguage] ||
                            [row[kRowKey] isEqualToString:kActionWelcome] ||
                            [row[kRowKey] isEqualToString:kActionWordmark] ||
-                           [row[kRowKey] isEqualToString:kActionWordmarkColor];
+                           [row[kRowKey] isEqualToString:kActionWordmarkColor] ||
+                           [row[kRowKey] isEqualToString:kActionLEMWallpaper] ||
+                           [row[kRowKey] isEqualToString:kActionLEMDiagnostics];
         if (showChevron) {
             UIImageView *chevron = [[UIImageView alloc] initWithImage:
                 [UIImage msgp_symbolNamed:(isPicker ? @"chevron.up.chevron.down" : @"chevron.right")
@@ -707,17 +714,27 @@ static NSDictionary *MSGPSection(NSString *footer, NSArray *rows) {
 /// decides the order they are shown in.
 static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
     return @[
+        @{ kRowTitle : @"LEM Mod", kRowDesc : @"Liquid Glass, tên, màu, ảnh nền và chẩn đoán",
+           kRowIcon : @"sparkles", kRowCategory : @[
+            MSGPSection(@"Kính Apple cho giao diện chat, không phủ thêm tab bar hoặc tìm kiếm.", @[
+                MSGPSwitchRow(@"lem.chat.nativeGlass", @"Liquid Glass", @"Ô nhập, bong bóng, cụm nút header và menu nhấn giữ", @"sparkles"),
+            ]),
+            MSGPSection(nil, @[
+                MSGPActionRow(kActionWordmark, @"Đổi chữ Messenger", @"Tùy chỉnh chữ ở đầu danh sách tin nhắn", @"textformat", NO),
+                MSGPActionRow(kActionWordmarkColor, @"Màu chữ Messenger", @"Chọn màu hoặc nhập HEX", @"paintpalette", NO),
+                MSGPActionRow(kActionLEMWallpaper, @"Ảnh nền tùy chỉnh", @"Chọn ảnh và chỉnh độ hiển thị, làm mờ, độ tối", @"photo.on.rectangle", NO),
+            ]),
+            MSGPSection(@"Chỉ ghi trạng thái giao diện, không ghi nội dung chat hay tên liên hệ.", @[
+                MSGPActionRow(kActionLEMDiagnostics, @"Sao chép chẩn đoán LEM Mod", @"Phiên bản, hook và trạng thái kính / ảnh nền", @"doc.on.doc", NO),
+            ]),
+        ]},
         @{ kRowTitle : MSGPL(@"cat.appearance.title"), kRowDesc : MSGPL(@"cat.appearance.summary"),
            kRowIcon : @"magic", kRowCategory : @[
             MSGPSection(nil, @[
                 MSGPActionRow(kActionAppIcon, MSGPL(@"row.appicon.title"),
                               MSGPL(@"row.appicon.desc"), @"app.badge", NO),
                 MSGPTabBarStyleRow(),
-                MSGPActionRow(kActionWordmark, @"Đổi chữ Messenger",
-                              @"Tùy chỉnh chữ ở đầu danh sách tin nhắn", @"textformat", NO),
-                MSGPActionRow(kActionWordmarkColor, @"Màu chữ Messenger", @"Chọn màu hoặc nhập HEX", @"paintpalette", NO),
-                MSGPSwitchRow(@"lem.chat.nativeGlass", @"Liquid Glass đoạn chat",
-                              @"Kính Apple cho ô nhập, bong bóng, header và menu tin nhắn", @"sparkles"),
+
             ]),
         ]},
         @{ kRowTitle : MSGPL(@"cat.subscriber.title"), kRowDesc : MSGPL(@"cat.subscriber.summary"),
@@ -848,6 +865,8 @@ static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
 static NSArray<NSDictionary *> *MSGPCategories(void) {
     return [MSGPCategoryCatalog() sortedArrayUsingComparator:
         ^NSComparisonResult(NSDictionary *first, NSDictionary *second) {
+        BOOL a=[first[kRowTitle] isEqualToString:@"LEM Mod"], b=[second[kRowTitle] isEqualToString:@"LEM Mod"];
+        if(a!=b)return a?NSOrderedAscending:NSOrderedDescending;
         return [(NSString *)first[kRowTitle] localizedStandardCompare:second[kRowTitle]];
     }];
 }
@@ -916,6 +935,10 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
         [self clearCache];
     } else if ([action isEqualToString:kActionCacheSchedule]) {
         [self presentCacheSchedulePicker];
+    } else if ([action isEqualToString:kActionLEMWallpaper]) {
+        [self.navigationController pushViewController:LEMWallpaperSettings() animated:YES];
+    } else if ([action isEqualToString:kActionLEMDiagnostics]) {
+        [self presentLEMDiagnostics];
     } else if ([action isEqualToString:kActionWordmarkColor]) {
         [self presentLEMWordmarkColorPicker];
     } else if ([action isEqualToString:kActionWordmark]) {
@@ -956,6 +979,21 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     [self reloadCurrentCategory];
+}
+
+- (void)presentLEMDiagnostics {
+    NSString *app = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?";
+    NSString *build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?";
+    NSString *report = [NSString stringWithFormat:@"LEM Mod 1.0.2 • wallpaper beta 1\nMessenger %@ (%@) | %@\n%@\n%@\n%@\nTên riêng: %@ | màu riêng: %@",
+       app,build,NSProcessInfo.processInfo.operatingSystemVersionString,LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),
+       [MSGPPrefs.shared stringForKey:kLEMWordmarkText].length?@"ON":@"OFF",
+       [MSGPPrefs.shared stringForKey:kLEMWordmarkColor].length?@"ON":@"OFF"];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Chẩn đoán LEM Mod" message:report preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Sao chép" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        UIPasteboard.generalPasteboard.string = report;
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)presentLEMWordmarkHexEditor {
