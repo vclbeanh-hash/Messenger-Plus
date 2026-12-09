@@ -30,6 +30,7 @@ extern void LEMClearUIPick(void);
 extern NSString *LEMUIPickReport(void);
 extern NSString *LEMUIPickHistory(void);
 extern NSString *LEMPrivacyReport(void);
+extern void LEMRecallLab(UIViewController *vc);
 extern NSString *LEMVoiceReport(void);
 extern void LEMVoiceChooseStyle(UIViewController *vc);
 extern void LEMVoiceInfo(UIViewController *vc);
@@ -90,6 +91,7 @@ static NSString *const kActionLEMGlass = @"lemGlassPro";
 static NSString *const kActionLEMVoiceStyle = @"lemVoiceStyle";
 static NSString *const kActionLEMVoiceInfo = @"lemVoiceInfo";
 static NSString *const kActionLEMPrivacyReset = @"lemPrivacyReset";
+static NSString *const kActionLEMRecallLab = @"lemRecallLab";
 static NSString *const kLEMWordmarkText = @"lem.customWordmark";
 static NSString *const kLEMWordmarkColor = @"lem.customWordmarkColor";
 static NSString *const kActionWordmarkColor = @"lemWordmarkColor";
@@ -766,6 +768,7 @@ static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
                 MSGPSwitchRow(@"lem.privacy.snapshot", @"Che nội dung đa nhiệm", @"Che màn hình khi rời ứng dụng", @"lock.shield"),
                 MSGPSwitchRow(@"lem.privacy.notificationPreview", @"Ẩn xem trước thông báo cục bộ", @"Không áp dụng thông báo do extension hoặc máy chủ tạo", @"bell.slash"),
                 MSGPActionRow(kActionLEMPrivacyReset, @"Xóa danh sách khóa chat", @"Cần xác thực Face ID", @"lock.open", NO),
+                MSGPActionRow(kActionLEMRecallLab, @"Anti-Unsend Lab", @"Chẩn đoán luồng thu hồi; chưa chặn thu hồi", @"arrow.uturn.backward.circle", NO),
             ]),
             MSGPSection(@"Live Debug 3.2 • chỉ ghi trạng thái giao diện, không ghi nội dung chat hay tên liên hệ.", @[
                 MSGPSwitchRow(@"lem.instant.hide", @"Ẩn Ảnh tức thì", @"Ẩn nút nổi phía dưới bên phải nếu nhận diện được", @"eye.slash"),
@@ -990,6 +993,8 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
         LEMVoiceInfo(self);
     } else if ([action isEqualToString:kActionLEMGlass]) {
         [self.navigationController pushViewController:LEMGlassSettings() animated:YES];
+    } else if ([action isEqualToString:kActionLEMRecallLab]) {
+        LEMRecallLab(self);
     } else if ([action isEqualToString:kActionLEMPrivacyReset]) {
         LEMResetPrivacyLocks(self);
     } else if ([action isEqualToString:kActionLEMExport]) {
@@ -1046,7 +1051,7 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
 }
 
 - (void)exportLEMDebug {
-    NSString *report=[NSString stringWithFormat:@"LEM UI Beta 9.6 • Debug\n%@\n%@\n%@\n%@\n%@\n%@\n%@\n%@",LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMChatWallpaperReport(),LEMCleanReport(),LEMPrivacyReport(),LEMUIPickHistory(),LEMVoiceReport()];
+    NSString *report=[NSString stringWithFormat:@"LEM UI Beta 9.7 Lab • Debug\n%@\n%@\n%@\n%@\n%@\n%@\n%@\n%@",LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMChatWallpaperReport(),LEMCleanReport(),LEMPrivacyReport(),LEMUIPickHistory(),LEMVoiceReport()];
     NSURL *url=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"LEM-Debug-%@.txt",NSUUID.UUID.UUIDString]]];
     if(![report writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil])return;
     UIActivityViewController *share=[[UIActivityViewController alloc]initWithActivityItems:@[url] applicationActivities:nil];
@@ -1057,7 +1062,7 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
 - (void)presentLEMDiagnostics {
     NSString *app = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?";
     NSString *build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?";
-    NSString *report = [NSString stringWithFormat:@"LEM Mod 1.0.2 • UI beta 9.6\nMessenger %@ (%@) | %@\n%@\n%@\n%@\n%@\n%@\n%@\n%@\nTên riêng: %@ | màu riêng: %@",
+    NSString *report = [NSString stringWithFormat:@"LEM Mod 1.0.2 • UI beta 9.7 Lab\nMessenger %@ (%@) | %@\n%@\n%@\n%@\n%@\n%@\n%@\n%@\nTên riêng: %@ | màu riêng: %@",
        app,build,NSProcessInfo.processInfo.operatingSystemVersionString,LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMChatWallpaperReport(),LEMUIPickReport(),LEMCleanReport(),LEMPrivacyReport(),
        [MSGPPrefs.shared stringForKey:kLEMWordmarkText].length?@"ON":@"OFF",
        [MSGPPrefs.shared stringForKey:kLEMWordmarkColor].length?@"ON":@"OFF"];
