@@ -139,7 +139,7 @@ static void appendExactModelShape(NSMutableArray<NSString *> *lines){
 static NSString *recallInventory(void){
     unsigned count=0;Class *classes=objc_copyClassList(&count);
     if(!classes)return @"Không đọc được danh sách class.";
-    NSMutableArray<NSString *> *lines=[NSMutableArray arrayWithArray:@[@"LEM Anti-Unsend Lab • Beta 9.7.5",@"Chẩn đoán renderer • giữ tin văn bản RAM thử nghiệm",@"Chỉ class/selector/type; không đọc nội dung tin nhắn.",[NSString stringWithFormat:@"Messenger %@ | %@",[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]?:@"?",NSProcessInfo.processInfo.operatingSystemVersionString]]];
+    NSMutableArray<NSString *> *lines=[NSMutableArray arrayWithArray:@[@"LEM Anti-Unsend Lab • Beta 9.7.6",@"Chẩn đoán renderer • giữ tin văn bản RAM thử nghiệm",@"Chỉ class/selector/type; không đọc nội dung tin nhắn.",[NSString stringWithFormat:@"Messenger %@ | %@",[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]?:@"?",NSProcessInfo.processInfo.operatingSystemVersionString]]];
     NSUInteger checked=0,matched=0,total=0;
     for(unsigned i=0;i<count;i++){
         Class c=classes[i];NSString *name=NSStringFromClass(c);
