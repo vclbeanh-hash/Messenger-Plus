@@ -28,6 +28,11 @@ extern NSString *LEMHeaderMenuReport(void);
 extern void LEMArmUIPick(void);
 extern void LEMClearUIPick(void);
 extern NSString *LEMUIPickReport(void);
+extern NSString *LEMUIPickHistory(void);
+extern NSString *LEMPrivacyReport(void);
+extern NSString *LEMCleanReport(void);
+extern UIViewController *LEMGlassSettings(void);
+extern void LEMResetPrivacyLocks(UIViewController *vc);
 #import "MSGPResources.h"
 #import "MSGPAlert.h"
 #import "MSGPSheet.h"
@@ -76,6 +81,9 @@ static NSString *const kActionLEMWallpaper = @"lemWallpaper";
 static NSString *const kActionLEMDiagnostics = @"lemDiagnostics";
 static NSString *const kActionLEMUIPick = @"lemUIPick";
 static NSString *const kActionLEMUIClear = @"lemUIClear";
+static NSString *const kActionLEMExport = @"lemDebugExport";
+static NSString *const kActionLEMGlass = @"lemGlassPro";
+static NSString *const kActionLEMPrivacyReset = @"lemPrivacyReset";
 static NSString *const kLEMWordmarkText = @"lem.customWordmark";
 static NSString *const kLEMWordmarkColor = @"lem.customWordmarkColor";
 static NSString *const kActionWordmarkColor = @"lemWordmarkColor";
@@ -722,15 +730,32 @@ static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
         @{ kRowTitle : @"LEM Mod", kRowDesc : @"Liquid Glass, tên, màu, ảnh nền và chẩn đoán",
            kRowIcon : @"sparkles", kRowCategory : @[
             MSGPSection(@"Kính Apple cho giao diện chat, không phủ thêm tab bar hoặc tìm kiếm.", @[
-                MSGPSwitchRow(@"lem.chat.nativeGlass", @"Liquid Glass", @"Ô nhập, bong bóng, cụm nút header và menu nhấn giữ", @"sparkles"),
+                MSGPSwitchRow(@"lem.chat.nativeGlass", @"Liquid Glass 2.0", @"Ô nhập, bong bóng, header và menu nhấn giữ", @"sparkles"),
+                MSGPSwitchRow(@"lem.glass.pure", @"Pure Glass", @"Giảm lớp màu của kính chat", @"drop"),
+                MSGPActionRow(kActionLEMGlass, @"Tùy chỉnh kính", @"Độ trong ô nhập, bong bóng và viền", @"slider.horizontal.3", NO),
             ]),
             MSGPSection(nil, @[
                 MSGPActionRow(kActionWordmark, @"Đổi chữ Messenger", @"Tùy chỉnh chữ ở đầu danh sách tin nhắn", @"textformat", NO),
                 MSGPActionRow(kActionWordmarkColor, @"Màu chữ Messenger", @"Chọn màu hoặc nhập HEX", @"paintpalette", NO),
-                MSGPActionRow(kActionLEMWallpaper, @"Ảnh nền tùy chỉnh", @"Chọn ảnh và chỉnh độ hiển thị, làm mờ, độ tối", @"photo.on.rectangle", NO),
+                MSGPActionRow(kActionLEMWallpaper, @"Wallpaper Pro", @"Ảnh nền inbox, thu phóng và vị trí", @"photo.on.rectangle", NO),
             ]),
-            MSGPSection(@"Chỉ ghi trạng thái giao diện, không ghi nội dung chat hay tên liên hệ.", @[
+            MSGPSection(@"Clean Messenger • mở lại app nếu gợi ý chưa biến mất. Ẩn khay có thể để lại khoảng trống.", @[
+                MSGPSwitchRow(@"lem.clean.suggestions", @"Ẩn gợi ý kết bạn", @"Thử nghiệm nhận diện PYMK", @"person.crop.circle.badge.minus"),
+                MSGPSwitchRow(@"lem.clean.storyTray", @"Ẩn khay Story", @"Ẩn cả ghi chú trong khay", @"eye.slash"),
+                MSGPSwitchRow(@"lem.clean.notes", @"Ẩn ghi chú", @"Thử nghiệm class riêng", @"note.text"),
+                MSGPSwitchRow(MSGPKeyHideMetaAI, @"Ẩn Meta AI", @"Dùng công tắc sẵn có", @"sparkles"),
+                MSGPSwitchRow(MSGPKeyHidePeopleTab, @"Ẩn tab Mọi người", nil, @"person.2"),
+                MSGPSwitchRow(MSGPKeyHideNotificationsTab, @"Ẩn tab Thông báo", nil, @"bell.slash"),
+            ]),
+            MSGPSection(@"Privacy Pro • khóa cục bộ thử nghiệm, không bảo vệ thông báo hay thiết bị khác.", @[
+                MSGPSwitchRow(@"lem.privacy.chatGesture", @"Thiết lập khóa Face ID từng chat", @"Giữ hai ngón tay trong chat để thêm hoặc bỏ khóa", @"faceid"),
+                MSGPSwitchRow(@"lem.privacy.snapshot", @"Che nội dung đa nhiệm", @"Che màn hình khi rời ứng dụng", @"lock.shield"),
+                MSGPActionRow(kActionLEMPrivacyReset, @"Xóa danh sách khóa chat", @"Cần xác thực Face ID", @"lock.open", NO),
+            ]),
+            MSGPSection(@"Live Debug 3.0 • chỉ ghi trạng thái giao diện, không ghi nội dung chat hay tên liên hệ.", @[
                 MSGPSwitchRow(@"lem.instant.hide", @"Ẩn Ảnh tức thì", @"Ẩn nút nổi phía dưới bên phải nếu nhận diện được", @"eye.slash"),
+                MSGPSwitchRow(@"lem.debug.multiple", @"Nhận diện nhiều điểm", @"Chọn liên tiếp tối đa 8 mẫu được lưu", @"scope"),
+                MSGPActionRow(kActionLEMExport, @"Xuất Live Debug TXT", @"Chia sẻ nhật ký giao diện riêng", @"square.and.arrow.up", NO),
                 MSGPActionRow(kActionLEMUIPick, @"Chạm nhận diện UI", @"Đóng cài đặt và chạm một lần vào giao diện cần kiểm tra", @"scope", NO),
                 MSGPActionRow(kActionLEMUIClear, @"Xóa mẫu nhận diện", @"Xóa dữ liệu chạm đang lưu trong bộ nhớ", @"trash", NO),
                 MSGPActionRow(kActionLEMDiagnostics, @"Sao chép chẩn đoán LEM Mod", @"Phiên bản, hook và trạng thái kính / ảnh nền", @"doc.on.doc", NO),
@@ -943,6 +968,12 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
         [self clearCache];
     } else if ([action isEqualToString:kActionCacheSchedule]) {
         [self presentCacheSchedulePicker];
+    } else if ([action isEqualToString:kActionLEMGlass]) {
+        [self.navigationController pushViewController:LEMGlassSettings() animated:YES];
+    } else if ([action isEqualToString:kActionLEMPrivacyReset]) {
+        LEMResetPrivacyLocks(self);
+    } else if ([action isEqualToString:kActionLEMExport]) {
+        [self exportLEMDebug];
     } else if ([action isEqualToString:kActionLEMWallpaper]) {
         [self.navigationController pushViewController:LEMWallpaperSettings() animated:YES];
     } else if ([action isEqualToString:kActionLEMUIPick]) {
@@ -994,11 +1025,20 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
     [self reloadCurrentCategory];
 }
 
+- (void)exportLEMDebug {
+    NSString *report=[NSString stringWithFormat:@"LEM UI Beta 8 • Debug\n%@\n%@\n%@\n%@\n%@\n%@",LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMCleanReport(),LEMPrivacyReport(),LEMUIPickHistory()];
+    NSURL *url=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"LEM-Debug-%@.txt",NSUUID.UUID.UUIDString]]];
+    if(![report writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil])return;
+    UIActivityViewController *share=[[UIActivityViewController alloc]initWithActivityItems:@[url] applicationActivities:nil];
+    share.popoverPresentationController.sourceView=self.view;share.popoverPresentationController.sourceRect=CGRectMake(CGRectGetMidX(self.view.bounds),CGRectGetMidY(self.view.bounds),0,0);
+    share.completionWithItemsHandler=^(UIActivityType type,BOOL completed,NSArray *items,NSError *error){[NSFileManager.defaultManager removeItemAtURL:url error:nil];};
+    [self presentViewController:share animated:YES completion:nil];
+}
 - (void)presentLEMDiagnostics {
     NSString *app = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?";
     NSString *build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?";
-    NSString *report = [NSString stringWithFormat:@"LEM Mod 1.0.2 • UI beta 7\nMessenger %@ (%@) | %@\n%@\n%@\n%@\n%@\nTên riêng: %@ | màu riêng: %@",
-       app,build,NSProcessInfo.processInfo.operatingSystemVersionString,LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMUIPickReport(),
+    NSString *report = [NSString stringWithFormat:@"LEM Mod 1.0.2 • UI beta 8\nMessenger %@ (%@) | %@\n%@\n%@\n%@\n%@\n%@\n%@\nTên riêng: %@ | màu riêng: %@",
+       app,build,NSProcessInfo.processInfo.operatingSystemVersionString,LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMUIPickReport(),LEMCleanReport(),LEMPrivacyReport(),
        [MSGPPrefs.shared stringForKey:kLEMWordmarkText].length?@"ON":@"OFF",
        [MSGPPrefs.shared stringForKey:kLEMWordmarkColor].length?@"ON":@"OFF"];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Chẩn đoán LEM Mod" message:report preferredStyle:UIAlertControllerStyleAlert];
