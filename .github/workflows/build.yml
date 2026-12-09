@@ -35,7 +35,7 @@ jobs:
     name: Build tweak (.deb)
     # macOS so Theos uses Xcode's toolchain and iOS SDK directly - far more
     # reliable than a Linux cross-compiler + downloaded SDK.
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     env:
       THEOS: ${{ github.workspace }}/theos
     steps:
