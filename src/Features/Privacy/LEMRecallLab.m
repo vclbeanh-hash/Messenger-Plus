@@ -2,6 +2,102 @@
 #import <objc/runtime.h>
 #import <stdlib.h>
 #import <string.h>
+#import "MSGPPrefs.h"
+#import "MSGPlus.h"
+
+
+// Decoration only: never alter the model's unsent flag, database, or synchronization.
+static NSString *const RecallDecorKey=@"lem.recall.decorate";
+static NSString *const RecallOpacityKey=@"lem.recall.opacity";
+static char kRecallIcon,kRecallAlpha;
+static NSHashTable<UIView *> *recallMarkers;
+static NSMutableOrderedSet<NSString *> *recallViewProbes;
+static BOOL recallHookInstalled;
+static NSUInteger recallMarkerLayouts;
+static CGFloat recallOpacity(void){return MAX(.1,MIN(1,[MSGPPrefs.shared doubleForKey:RecallOpacityKey]));}
+static void restoreMarker(UIView *v){
+    UIImageView *icon=objc_getAssociatedObject(v,&kRecallIcon);
+    [icon removeFromSuperview];objc_setAssociatedObject(v,&kRecallIcon,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSNumber *original=objc_getAssociatedObject(v,&kRecallAlpha);
+    if(original){v.alpha=original.doubleValue;objc_setAssociatedObject(v,&kRecallAlpha,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
+}
+static void markerProbe(UIView *v,NSUInteger depth){
+    if(!v||depth>3||recallViewProbes.count>=48)return;
+    [recallViewProbes addObject:[NSString stringWithFormat:@"%@ %.0fx%.0f | parent %@",NSStringFromClass(v.class),v.bounds.size.width,v.bounds.size.height,NSStringFromClass(v.superview.class)]];
+    for(UIView *c in v.subviews)if(c!=objc_getAssociatedObject(v,&kRecallIcon))markerProbe(c,depth+1);
+}
+static void decorateMarker(UIView *v){
+    if(!NSThread.isMainThread)return;
+    if(!v.window||v.hidden||v.bounds.size.width<16||v.bounds.size.height<12){restoreMarker(v);return;}
+    [recallMarkers addObject:v];recallMarkerLayouts++;
+    markerProbe(v,0);
+    if(![MSGPPrefs.shared boolForKey:RecallDecorKey]){restoreMarker(v);return;}
+    NSNumber *saved=objc_getAssociatedObject(v,&kRecallAlpha);
+    if(!saved){saved=@(v.alpha);objc_setAssociatedObject(v,&kRecallAlpha,saved,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
+    v.alpha=saved.doubleValue*recallOpacity();
+    // Place icon just outside the native marker when there is room, otherwise leave
+    // native text unobstructed. Do not replace labels or their accessibility text.
+    UIView *host=v.superview;if(!host)return;
+    CGRect f=[v convertRect:v.bounds toView:host];
+    CGFloat side=MIN(16,MAX(12,f.size.height*.7)),x=CGRectGetMaxX(f)+4;
+    if(x+side>CGRectGetMaxX(host.bounds)-2)x=CGRectGetMinX(f)-side-4;
+    CGRect frame=CGRectMake(x,CGRectGetMidY(f)-side*.5,side,side);
+    BOOL fits=CGRectContainsRect(host.bounds,frame);
+    if(fits)for(UIView *sibling in host.subviews){
+        if(sibling==v||sibling==objc_getAssociatedObject(v,&kRecallIcon)||sibling.hidden||sibling.alpha<.02)continue;
+        if(CGRectIntersectsRect(frame,[sibling convertRect:sibling.bounds toView:host])){fits=NO;break;}
+    }
+    UIImageView *icon=objc_getAssociatedObject(v,&kRecallIcon);
+    if(!fits){[icon removeFromSuperview];return;}
+    if(!icon){icon=[[UIImageView alloc]initWithImage:[UIImage systemImageNamed:@"trash"]];icon.tintColor=UIColor.secondaryLabelColor;icon.contentMode=UIViewContentModeScaleAspectFit;icon.userInteractionEnabled=NO;icon.accessibilityElementsHidden=YES;objc_setAssociatedObject(v,&kRecallIcon,icon,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
+    if(icon.superview!=host){[icon removeFromSuperview];[host addSubview:icon];}
+    icon.frame=frame;icon.alpha=.85;
+}
+static BOOL installRecallMethod(Class c,SEL sel,void(^after)(UIView *)){
+    Method m=class_getInstanceMethod(c,sel);if(!m||method_getNumberOfArguments(m)!=2)return NO;
+    char ret[8]={0};method_getReturnType(m,ret,sizeof(ret));if(ret[0]!='v')return NO;
+    IMP old=method_getImplementation(m);
+    IMP replacement=imp_implementationWithBlock(^(UIView *v){((void(*)(id,SEL))old)(v,sel);after(v);});
+    if(!class_addMethod(c,sel,replacement,method_getTypeEncoding(m)))class_replaceMethod(c,sel,replacement,method_getTypeEncoding(m));
+    return YES;
+}
+static void installRecallMarker(void){
+    if(recallHookInstalled)return;
+    Class c=NSClassFromString(@"HCHKitMessagesViews.HCHKitUnsentMarkerView");
+    if(!c||![c isSubclassOfClass:UIView.class])return;
+    recallHookInstalled=installRecallMethod(c,@selector(layoutSubviews),^(UIView *v){decorateMarker(v);});
+    if(recallHookInstalled)installRecallMethod(c,@selector(didMoveToWindow),^(UIView *v){if(v.window)[v setNeedsLayout];else restoreMarker(v);});
+}
+static NSString *markerStatus(void){
+    return [NSString stringWithFormat:@"Marker hook: %@ | layouts %lu | visible candidates %lu | opacity %.0f%%\n%@",recallHookInstalled?@"YES":@"NO",(unsigned long)recallMarkerLayouts,(unsigned long)recallMarkers.count,recallOpacity()*100,[[recallViewProbes array] componentsJoinedByString:@"\n"]?:@""];
+}
+__attribute__((constructor)) static void recallBoot(void){
+    dispatch_async(dispatch_get_main_queue(),^{
+        recallMarkers=[NSHashTable weakObjectsHashTable];recallViewProbes=[NSMutableOrderedSet new];installRecallMarker();
+        for(NSNumber *delay in @[@1,@4,@12,@30])dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay.doubleValue*NSEC_PER_SEC)),dispatch_get_main_queue(),^{installRecallMarker();});
+        [NSNotificationCenter.defaultCenter addObserverForName:MSGPSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){for(UIView *v in recallMarkers.allObjects){restoreMarker(v);if(v.window)[v setNeedsLayout];}}];
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){installRecallMarker();}];
+    });
+}
+@interface LEMRecallDecorController : UIViewController
+@property(nonatomic,strong) UILabel *value;
+@end
+@implementation LEMRecallDecorController
+- (void)viewDidLoad{
+    [super viewDidLoad];self.title=@"Giao diện thu hồi";self.view.backgroundColor=UIColor.systemBackgroundColor;
+    UIStackView *stack=[UIStackView new];stack.axis=UILayoutConstraintAxisVertical;stack.spacing=16;stack.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:stack];
+    UILayoutGuide *safe=self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[[stack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:24],[stack.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:20],[stack.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20]]];
+    self.value=[UILabel new];self.value.text=[NSString stringWithFormat:@"Độ hiện marker: %.0f%%",recallOpacity()*100];[stack addArrangedSubview:self.value];
+    UISlider *slider=[UISlider new];slider.minimumValue=.1;slider.maximumValue=1;slider.value=recallOpacity();
+    [slider addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];[slider addTarget:self action:@selector(save:) forControlEvents:UIControlEventTouchUpInside|UIControlEventTouchUpOutside|UIControlEventTouchCancel];[stack addArrangedSubview:slider];
+    UILabel *hint=[UILabel new];hint.numberOfLines=0;hint.textColor=UIColor.secondaryLabelColor;hint.text=@"Chỉ trang trí dấu thu hồi có sẵn. Biểu tượng thùng rác chỉ hiện nếu không che nội dung khác. Chưa giữ lại nội dung tin nhắn.";[stack addArrangedSubview:hint];
+}
+- (void)change:(UISlider *)s{self.value.text=[NSString stringWithFormat:@"Độ hiện marker: %.0f%%",s.value*100];}
+- (void)save:(UISlider *)s{[MSGPPrefs.shared setDouble:s.value forKey:RecallOpacityKey];[MSGPPrefs.shared commit];}
+@end
+UIViewController *LEMRecallDecorSettings(void){return [LEMRecallDecorController new];}
+
 
 // Read-only discovery. No hooks into send/delete/sync, no message content,
 // no account identifiers, no file access and no network traffic.
@@ -29,10 +125,20 @@ static void appendMethodNames(Class cls,BOOL meta,NSMutableOrderedSet<NSString *
     }
     free(methods);
 }
+static void appendExactModelShape(NSMutableArray<NSString *> *lines){
+    for(NSString *name in @[@"MSGTempMessageListItemModel",@"HCHKitMessagesViews.HCHKitUnsentMarkerView",@"MSGMessageTombstonesRendererThreadScopedPlugin",@"MSGMessageTombstonesSpectraRendererPlugin.MSGMessageRowTombstoneSpectraComponentProvider"]){
+        Class c=NSClassFromString(name);if(!c)continue;
+        [lines addObject:[NSString stringWithFormat:@"\nEXACT CLASS %@",name]];
+        unsigned n=0;Method *methods=class_copyMethodList(c,&n);
+        for(unsigned i=0;i<MIN(n,180);i++){Method m=methods[i];[lines addObject:[NSString stringWithFormat:@"- %@ | %s",NSStringFromSelector(method_getName(m)),method_getTypeEncoding(m)?:"?"]];}free(methods);
+        unsigned p=0;objc_property_t *props=class_copyPropertyList(c,&p);
+        for(unsigned j=0;j<MIN(p,100);j++){[lines addObject:[NSString stringWithFormat:@"P %s | %s",property_getName(props[j]),property_getAttributes(props[j])?:"?"]];}free(props);
+    }
+}
 static NSString *recallInventory(void){
     unsigned count=0;Class *classes=objc_copyClassList(&count);
     if(!classes)return @"Không đọc được danh sách class.";
-    NSMutableArray<NSString *> *lines=[NSMutableArray arrayWithArray:@[@"LEM Anti-Unsend Lab • Beta 9.7",@"Chẩn đoán chỉ đọc • chưa chặn thu hồi",@"Chỉ class/selector/type; không đọc nội dung tin nhắn.",[NSString stringWithFormat:@"Messenger %@ | %@",[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]?:@"?",NSProcessInfo.processInfo.operatingSystemVersionString]]];
+    NSMutableArray<NSString *> *lines=[NSMutableArray arrayWithArray:@[@"LEM Anti-Unsend Lab • Beta 9.7.1",@"Chẩn đoán chỉ đọc • chưa chặn thu hồi",@"Chỉ class/selector/type; không đọc nội dung tin nhắn.",[NSString stringWithFormat:@"Messenger %@ | %@",[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]?:@"?",NSProcessInfo.processInfo.operatingSystemVersionString]]];
     NSUInteger checked=0,matched=0,total=0;
     for(unsigned i=0;i<count;i++){
         Class c=classes[i];NSString *name=NSStringFromClass(c);
@@ -56,6 +162,7 @@ static NSString *recallInventory(void){
     free(classes);
     [lines insertObject:[NSString stringWithFormat:@"Class kiểm tra: %lu | ứng viên: %lu | giới hạn 200 dòng",(unsigned long)checked,(unsigned long)matched] atIndex:4];
     if(!matched)[lines addObject:@"Chưa thấy selector rõ ràng. Có thể phần đồng bộ sử dụng C/C++ hoặc Swift không lộ ObjC runtime."];
+    appendExactModelShape(lines);
     return [lines componentsJoinedByString:@"\n"];
 }
 void LEMRecallLab(UIViewController *vc){
@@ -63,9 +170,10 @@ void LEMRecallLab(UIViewController *vc){
     UIAlertController *progress=[UIAlertController alertControllerWithTitle:@"Anti-Unsend Lab" message:@"Đang quét tên phương thức, không đọc tin nhắn." preferredStyle:UIAlertControllerStyleAlert];
     [vc presentViewController:progress animated:YES completion:^{
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
-            NSString *report=recallInventory();
+            NSString *inventory=recallInventory();
             dispatch_async(dispatch_get_main_queue(),^{
                 if(vc.presentedViewController!=progress)return;
+                NSString *report=[NSString stringWithFormat:@"%@\n\nMARKER\n%@",inventory,markerStatus()];
                 [progress dismissViewControllerAnimated:YES completion:^{
                     if(!vc.viewIfLoaded.window||vc.presentedViewController)return;
                     UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Chẩn đoán thu hồi" message:@"Đã quét runtime. Bấm sao chép và gửi báo cáo. Đây là bước xác minh, chưa có chức năng chống thu hồi." preferredStyle:UIAlertControllerStyleAlert];
