@@ -984,7 +984,7 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
 - (void)presentLEMDiagnostics {
     NSString *app = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?";
     NSString *build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?";
-    NSString *report = [NSString stringWithFormat:@"LEM Mod 1.0.2 • wallpaper beta 1\nMessenger %@ (%@) | %@\n%@\n%@\n%@\nTên riêng: %@ | màu riêng: %@",
+    NSString *report = [NSString stringWithFormat:@"LEM Mod 1.0.2 • wallpaper beta 2\nMessenger %@ (%@) | %@\n%@\n%@\n%@\nTên riêng: %@ | màu riêng: %@",
        app,build,NSProcessInfo.processInfo.operatingSystemVersionString,LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),
        [MSGPPrefs.shared stringForKey:kLEMWordmarkText].length?@"ON":@"OFF",
        [MSGPPrefs.shared stringForKey:kLEMWordmarkColor].length?@"ON":@"OFF"];
