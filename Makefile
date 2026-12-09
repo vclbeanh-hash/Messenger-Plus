@@ -32,6 +32,7 @@ MessengerPlus_FILES = \
 	src/Settings/MSGPSettingsController.m \
 	src/Features/AppChrome/MSGPChromeHooks.xm \
 	src/Features/AppChrome/LEMChatGlass.m \
+	src/Features/AppChrome/LEMHeaderMenuGlass.m \
 	src/Features/AppIcons/MSGPAppIconController.m \
 	src/Features/AppIcons/MSGPAppIconHooks.xm \
 	src/Features/Cache/MSGPCacheCleaner.m \
