@@ -3,6 +3,7 @@
 // which is the moment to evict the extension's stubs for that thread.
 
 #import "MSGPlus.h"
+#import "MSGPPrefs.h"
 #import "MSGPTrace.h"
 #import "MSGPNotificationDedup.h"
 
@@ -12,9 +13,17 @@
 
 - (void)addNotificationRequest:(UNNotificationRequest *)request
          withCompletionHandler:(void (^)(NSError *error))completionHandler {
-    %orig;
-
     UNNotificationContent *posted = request.content;
+    if ([MSGPPrefs.shared boolForKey:@"lem.privacy.notificationPreview"]) {
+        UNMutableNotificationContent *content = [posted mutableCopy];
+        content.title = @"Messenger";
+        content.subtitle = @"";
+        content.body = @"Bạn có thông báo mới";
+        UNNotificationRequest *masked = [UNNotificationRequest requestWithIdentifier:request.identifier content:content trigger:request.trigger];
+        %orig(masked, completionHandler);
+    } else {
+        %orig;
+    }
     MSGPDiag(@"notify", @"app posted id=%@ thread=%@ body=%lu keys=%@", request.identifier,
              posted.threadIdentifier, (unsigned long)posted.body.length,
              [posted.userInfo.allKeys componentsJoinedByString:@","]);
