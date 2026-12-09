@@ -21,6 +21,7 @@
 #import <QuartzCore/QuartzCore.h>
 
 extern "C" void LEMApplyInboxHeaderGlass(UIView *wordmark);
+extern "C" void LEMInstantRefreshFromInbox(UIView *wordmark);
 
 static const void *kMSGPWordmarkGestureKey = &kMSGPWordmarkGestureKey;
 
@@ -153,6 +154,7 @@ static void LEMUpdateWordmark(UIView *view) {
     %orig;
     LEMApplyInboxWallpaper(self);
     LEMApplyInboxHeaderGlass(self);
+    LEMInstantRefreshFromInbox(self);
     LEMUpdateWordmark(self);
 
     MSGP_GUARD(@"chrome",
