@@ -95,6 +95,125 @@ void LEMApplyInboxHeaderGlass(UIView *wordmark){
     }
     for(UIView *h in headerHosts.allObjects)removeHeader(h);
 }
+// Chat-only header pills. The chat controller lifecycle supplies the scope;
+// use actual visible geometry, not names, text content, or fixed device pixels.
+static NSString *const ChatHeaderKey=@"lem.glass.chatHeader";
+static __weak UIViewController *chatHeaderOwner;
+static UIVisualEffectView *chatTitleFX,*chatCallsFX;
+static NSString *chatHeaderProbe=@"Chưa mở chat";
+static NSUInteger chatTitleCount,chatCallsCount;
+static NSTimeInterval chatHeaderLast;
+static BOOL chatHeaderBusy;
+static BOOL chatHeaderEnabled(void){return enabled()&&[MSGPPrefs.shared boolForKey:ChatHeaderKey];}
+static void chatHeaderRemove(void){
+    [chatTitleFX removeFromSuperview];chatTitleFX=nil;
+    [chatCallsFX removeFromSuperview];chatCallsFX=nil;
+}
+void LEMChatHeaderRestore(UIViewController *vc){
+    if(vc!=chatHeaderOwner)return;
+    chatHeaderRemove();chatHeaderOwner=nil;
+}
+static BOOL chatHeaderVisible(UIViewController *vc){
+    if(!vc.viewIfLoaded.window||vc.isMovingFromParentViewController||vc.isBeingDismissed)return NO;
+    UINavigationController *nav=vc.navigationController;
+    if(nav&&nav.topViewController!=vc)return NO;
+    if(vc.presentedViewController)return NO;
+    return YES;
+}
+static CGRect hr(UIView *v,UIWindow *w){return [v convertRect:v.bounds toView:w];}
+static void chatHeaderCollect(UIView *v,UIWindow *w,CGRect band,NSMutableArray<UIView *> *buttons,NSMutableArray<UIView *> *titles,NSMutableArray<UIView *> *avatars,NSMutableOrderedSet<NSString *> *probe,NSUInteger depth,NSUInteger *budget){
+    if(!v||!*budget||depth>24||v.hidden||v.alpha<.03||[v isKindOfClass:UIVisualEffectView.class])return;
+    (*budget)--;
+    CGRect f=hr(v,w);CGFloat sw=w.bounds.size.width;
+    if(!CGRectIntersectsRect(f,band))return;
+    BOOL compact=f.size.width>=16&&f.size.width<=64&&f.size.height>=18&&f.size.height<=64;
+    BOOL inBand=CGRectGetMidY(f)>=CGRectGetMinY(band)&&CGRectGetMidY(f)<=CGRectGetMaxY(band);
+    NSString *n=NSStringFromClass(v.class),*lower=n.lowercaseString;
+    BOOL control=[v isKindOfClass:UIControl.class]||((v.accessibilityTraits&UIAccessibilityTraitButton)!=0&&v.isAccessibilityElement)||[lower hasSuffix:@"button"];
+    BOOL right=CGRectGetMidX(f)>sw*.71;
+    if(inBand&&f.size.height>=14&&f.size.height<=76&&f.size.width>=16&&f.size.width<=sw*.75&&probe.count<32){
+        [probe addObject:[NSString stringWithFormat:@"%@ %.0f,%.0f %.0fx%.0f",n,f.origin.x,f.origin.y,f.size.width,f.size.height]];
+    }
+    if(inBand&&right&&compact&&control&&v.userInteractionEnabled){[buttons addObject:v];return;}
+    if(inBand&&CGRectGetMinX(f)>=sw*.13&&CGRectGetMinX(f)<sw*.49&&CGRectGetMaxX(f)<sw*.77&&f.size.width>=28&&f.size.height>=15&&f.size.height<=55&&([v isKindOfClass:UILabel.class]||[lower hasSuffix:@"label"])){
+        [titles addObject:v];return;
+    }
+    if(inBand&&CGRectGetMidX(f)>sw*.08&&CGRectGetMidX(f)<sw*.25&&f.size.width>=25&&f.size.width<=55&&f.size.height>=25&&f.size.height<=55&&fabs(f.size.width-f.size.height)<10&&([lower containsString:@"avatar"]||[lower containsString:@"profilepicture"]||[v isKindOfClass:UIImageView.class])){
+        [avatars addObject:v];return;
+    }
+    for(UIView *child in v.subviews)chatHeaderCollect(child,w,band,buttons,titles,avatars,probe,depth+1,budget);
+}
+static UIView *chatCommon(UIView *a,UIView *b){
+    for(UIView *p=a.superview;p;p=p.superview)if(b==p||[b isDescendantOfView:p])return p;
+    return nil;
+}
+static UIView *chatBranch(UIView *v,UIView *host){
+    while(v&&v.superview!=host)v=v.superview;
+    return v;
+}
+static BOOL hasOtherGlass(UIView *v,NSUInteger depth){
+    if(!v||depth>3)return NO;
+    if([v isKindOfClass:UIVisualEffectView.class])return YES;
+    for(UIView *c in v.subviews)if(hasOtherGlass(c,depth+1))return YES;
+    return NO;
+}
+static BOOL placeChatPill(UIView *a,UIView *b,UIWindow *w,BOOL title){
+    if(!a||!b)return NO;
+    UIView *host=chatCommon(a,b);
+    if(!host||host==w||host.bounds.size.height>150||host.bounds.size.width<45)return NO;
+    for(UIView *p=host;p&&p!=w;p=p.superview)if([p isKindOfClass:UIVisualEffectView.class])return NO;
+    UIView *branchA=chatBranch(a,host),*branchB=chatBranch(b,host);
+    if(!branchA||!branchB||branchA==branchB||hasOtherGlass(branchA,0)||hasOtherGlass(branchB,0))return NO;
+    CGRect f=CGRectIntersection(CGRectInset(CGRectUnion([a convertRect:a.bounds toView:host],[b convertRect:b.bounds toView:host]),title?-7:-6,-5),host.bounds);
+    if(f.size.height<28||f.size.height>70||f.size.width<55||f.size.width>(title?w.bounds.size.width*.65:150))return NO;
+    UIVisualEffectView *fx=title?chatTitleFX:chatCallsFX;
+    if(fx&&fx.superview!=host){[fx removeFromSuperview];fx=nil;}
+    if(!fx){fx=makeGlass(YES,f.size.height*.5);if(!fx)return NO;if(title)chatTitleFX=fx;else chatCallsFX=fx;}
+    NSUInteger ia=[host.subviews indexOfObjectIdenticalTo:branchA],ib=[host.subviews indexOfObjectIdenticalTo:branchB];
+    if(ia==NSNotFound||ib==NSNotFound)return NO;
+    UIView *front=ia<ib?branchA:branchB;
+    if(fx.superview!=host)[host insertSubview:fx belowSubview:front];
+    fx.frame=f;fx.layer.cornerRadius=f.size.height*.5;
+    return YES;
+}
+void LEMChatHeaderApply(UIViewController *vc){
+    if(!NSThread.isMainThread||chatHeaderBusy)return;
+    if(!chatHeaderEnabled()){chatHeaderRemove();return;}
+    if(!chatHeaderVisible(vc))return;
+    if(chatHeaderOwner!=vc){chatHeaderRemove();chatHeaderOwner=vc;chatHeaderLast=0;}
+    NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;if(now-chatHeaderLast<.32)return;chatHeaderLast=now;chatHeaderBusy=YES;
+    @try{
+        UIWindow *w=vc.viewIfLoaded.window;CGFloat sw=w.bounds.size.width;
+        CGRect band=CGRectMake(0,MAX(20,w.safeAreaInsets.top-6),sw,76);
+        NSMutableArray *buttons=[NSMutableArray new],*titles=[NSMutableArray new],*avatars=[NSMutableArray new];
+        NSMutableOrderedSet *probe=[NSMutableOrderedSet new];NSUInteger budget=3500;
+        chatHeaderCollect(w,w,band,buttons,titles,avatars,probe,0,&budget);
+        [buttons sortUsingComparator:^NSComparisonResult(UIView *a,UIView *b){CGFloat x=CGRectGetMidX(hr(a,w)),y=CGRectGetMidX(hr(b,w));return x<y?NSOrderedAscending:x>y?NSOrderedDescending:NSOrderedSame;}];
+        UIView *leftCall=nil,*rightCall=nil;CGFloat best=-1;
+        for(UIView *a in buttons)for(UIView *b in buttons){
+            CGRect x=hr(a,w),y=hr(b,w);CGFloat gap=CGRectGetMinX(y)-CGRectGetMaxX(x);
+            if(a==b||gap< -3||gap>35||fabs(CGRectGetMidY(x)-CGRectGetMidY(y))>10||CGRectGetMaxX(y)<sw-45)continue;
+            CGFloat score=CGRectGetMaxX(y)-fabs(gap-10)*.2;
+            if(score>best){best=score;leftCall=a;rightCall=b;}
+        }
+        UIView *title=nil,*avatar=nil;best=-1;
+        // Require the title/avatar to share the same row as both right-side controls.
+        if(leftCall&&rightCall){
+            CGFloat mid=CGRectGetMidY(hr(leftCall,w)),limit=CGRectGetMinX(hr(leftCall,w));
+            for(UIView *a in avatars)for(UIView *b in titles){
+                CGRect x=hr(a,w),y=hr(b,w);CGFloat gap=CGRectGetMinX(y)-CGRectGetMaxX(x);
+                if(gap< -3||gap>28||CGRectGetMaxX(y)>limit-8||fabs(CGRectGetMidY(x)-mid)>13||fabs(CGRectGetMidY(y)-mid)>19)continue;
+                CGFloat score=y.size.width-fabs(CGRectGetMidY(y)-mid)*2;
+                if(score>best){best=score;avatar=a;title=b;}
+            }
+        }
+        BOOL t=placeChatPill(avatar,title,w,YES),c=placeChatPill(leftCall,rightCall,w,NO);
+        if(!t){[chatTitleFX removeFromSuperview];chatTitleFX=nil;}
+        if(!c){[chatCallsFX removeFromSuperview];chatCallsFX=nil;}
+        chatTitleCount=t?1:0;chatCallsCount=c?1:0;
+        chatHeaderProbe=[NSString stringWithFormat:@"Title %d | Calls %d | candidates title %lu avatar %lu buttons %lu | %@ | %@",t,c,(unsigned long)titles.count,(unsigned long)avatars.count,(unsigned long)buttons.count,NSStringFromClass(vc.class),[[probe array] componentsJoinedByString:@" | "]];
+    }@finally{chatHeaderBusy=NO;}
+}
 // Match only Messenger/Meta message reaction and action menu surface classes.
 // Skip full-screen overlays, menu rows, system context menus and existing glass.
 static NSInteger menuKind(NSString *name){
@@ -163,6 +282,7 @@ __attribute__((constructor)) static void start(void){
         [NSNotificationCenter.defaultCenter addObserverForName:MSGPSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
             for(UIView *v in headerHosts.allObjects)if(!enabled())removeHeader(v);
             for(UIView *v in menuHosts.allObjects)if(!enabled())removeMenu(v);
+            if(!chatHeaderEnabled())chatHeaderRemove();else if(chatHeaderOwner){chatHeaderLast=0;LEMChatHeaderApply(chatHeaderOwner);}
         }];
     });
 }
@@ -171,7 +291,7 @@ NSString *LEMHeaderMenuReport(void){
  NSMutableArray *hits=[NSMutableArray new];
  for(UIView *v in menuHosts.allObjects)if(objc_getAssociatedObject(v,&kMenuFX))[hits addObject:NSStringFromClass(v.class)];
  NSUInteger header=0;for(UIView *v in headerHosts.allObjects)if(objc_getAssociatedObject(v,&kHeaderFX))header++;
- return [NSString stringWithFormat:@"Header glass: %lu\nMenu glass: %@\nMenu seen: %@\nMenu candidates: %@\nMenu probes: %@",(unsigned long)header,[hits componentsJoinedByString:@", "],[[[menuSeen allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "],[[[menuCandidates allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "]?:@"none",[[menuProbe allValues] componentsJoinedByString:@" | "]];
+ return [NSString stringWithFormat:@"Header glass: %lu\nChat header: %@\nMenu glass: %@\nMenu seen: %@\nMenu candidates: %@\nMenu probes: %@",(unsigned long)header,chatHeaderProbe,[hits componentsJoinedByString:@", "],[[[menuSeen allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "],[[[menuCandidates allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "]?:@"none",[[menuProbe allValues] componentsJoinedByString:@" | "]];
 }
 
 
