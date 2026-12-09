@@ -7,6 +7,7 @@
 #import <QuartzCore/QuartzCore.h>
 
 static NSString *const KOn=@"lem.wallpaper.enabled", *const KOpacity=@"lem.wallpaper.opacity", *const KBlur=@"lem.wallpaper.blur", *const KDark=@"lem.wallpaper.dark";
+static NSString *const KZoom=@"lem.wallpaper.zoom",*const KX=@"lem.wallpaper.x",*const KY=@"lem.wallpaper.y",*const KAuto=@"lem.wallpaper.autoShade";
 static char kFill,kWallpaper,kOldListFill;
 static NSHashTable<UIView *> *roots,*wordmarks,*cleared;
 static UIImage *cachedImage;
@@ -31,6 +32,14 @@ static NSURL *imageURL(void) {
     return [dir URLByAppendingPathComponent:@"inbox.jpg"];
 }
 static double amount(NSString *key){return MAX(0,MIN(1,[MSGPPrefs.shared doubleForKey:key]));}
+static void fitWallpaper(UIImageView *v,UIView *host){
+    if(!v||!host)return;
+    CGFloat scale=1+amount(KZoom);CGSize size=host.bounds.size;
+    v.transform=CGAffineTransformIdentity;
+    v.bounds=(CGRect){CGPointZero,CGSizeMake(size.width*scale,size.height*scale)};
+    v.center=CGPointMake(size.width*.5+(amount(KX)-.5)*size.width*(scale-1),size.height*.5+(amount(KY)-.5)*size.height*(scale-1));
+}
+static CGFloat effectiveShade(UIView *v){return [MSGPPrefs.shared boolForKey:KAuto]&&v.traitCollection.userInterfaceStyle==UIUserInterfaceStyleDark?MAX(amount(KDark),.26):amount(KDark);}
 static void restore(UIView *v,char *key){
     id old=objc_getAssociatedObject(v,key);
     if(!old)return;
@@ -241,6 +250,8 @@ static void updateListSurfaces(void){
     }
     for(UIView *root in roots.allObjects){
         if(!root.window||root.hidden)continue;
+        UIView *container=objc_getAssociatedObject(root,&kWallpaper);
+        fitWallpaper((UIImageView *)[container viewWithTag:1],container);[container viewWithTag:2].alpha=effectiveShade(container);
         for(UIView *list in activeLists.allObjects){
             if(list.window&&[list isDescendantOfView:root])clearList(list,root);
         }
@@ -275,8 +286,8 @@ void LEMApplyInboxWallpaper(UIView *wordmark){
         [root insertSubview:container atIndex:0];[roots addObject:root];
     }
     container.frame=root.bounds;container.backgroundColor=UIColor.systemBackgroundColor;
-    UIImageView *image=(id)[container viewWithTag:1];image.image=img;image.alpha=amount(KOpacity);
-    [container viewWithTag:2].alpha=amount(KDark);
+    UIImageView *image=(id)[container viewWithTag:1];image.image=img;image.alpha=amount(KOpacity);fitWallpaper(image,container);
+    [container viewWithTag:2].alpha=effectiveShade(container);
     clear(root,&kFill);
     // Only clear the known inbox list and the path from header to its container.
     for(UIView *p=wordmark.superview;p&&p!=root;p=p.superview)clear(p,&kOldListFill);
@@ -323,12 +334,16 @@ __attribute__((constructor)) static void boot(void){
     self.toggle=[UISwitch new];self.toggle.on=[MSGPPrefs.shared boolForKey:KOn];[self.toggle addTarget:self action:@selector(toggleChanged:) forControlEvents:UIControlEventValueChanged];
     UIStackView *row=[[UIStackView alloc]initWithArrangedSubviews:@[title,self.toggle]];row.axis=UILayoutConstraintAxisHorizontal;row.alignment=UIStackViewAlignmentCenter;[self.stack addArrangedSubview:row];
     UIView *frame=[UIView new];frame.backgroundColor=UIColor.systemBackgroundColor;frame.layer.cornerRadius=20;frame.clipsToBounds=YES;[frame.heightAnchor constraintEqualToConstant:260].active=YES;
-    self.preview=[[UIImageView alloc]init];self.preview.contentMode=UIViewContentModeScaleAspectFill;self.preview.clipsToBounds=YES;self.preview.translatesAutoresizingMaskIntoConstraints=NO;[frame addSubview:self.preview];
+    self.preview=[[UIImageView alloc]init];self.preview.contentMode=UIViewContentModeScaleAspectFill;self.preview.clipsToBounds=YES;self.preview.translatesAutoresizingMaskIntoConstraints=YES;self.preview.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;[frame addSubview:self.preview];
     self.shade=[UIView new];self.shade.backgroundColor=UIColor.blackColor;self.shade.userInteractionEnabled=NO;self.shade.translatesAutoresizingMaskIntoConstraints=NO;[frame addSubview:self.shade];
-    for(UIView *v in @[self.preview,self.shade])[NSLayoutConstraint activateConstraints:@[[v.topAnchor constraintEqualToAnchor:frame.topAnchor],[v.bottomAnchor constraintEqualToAnchor:frame.bottomAnchor],[v.leadingAnchor constraintEqualToAnchor:frame.leadingAnchor],[v.trailingAnchor constraintEqualToAnchor:frame.trailingAnchor]]];
+    for(UIView *v in @[self.shade])[NSLayoutConstraint activateConstraints:@[[v.topAnchor constraintEqualToAnchor:frame.topAnchor],[v.bottomAnchor constraintEqualToAnchor:frame.bottomAnchor],[v.leadingAnchor constraintEqualToAnchor:frame.leadingAnchor],[v.trailingAnchor constraintEqualToAnchor:frame.trailingAnchor]]];
     [self.stack addArrangedSubview:frame];
     [self addButton:@"Chọn ảnh từ thư viện" action:@selector(choose)];
     [self addSlider:@"Độ hiển thị ảnh" key:KOpacity tag:1];[self addSlider:@"Độ làm mờ" key:KBlur tag:2];[self addSlider:@"Độ tối ảnh nền" key:KDark tag:3];
+    [self addSlider:@"Thu phóng ảnh" key:KZoom tag:4];[self addSlider:@"Vị trí ngang" key:KX tag:5];[self addSlider:@"Vị trí dọc" key:KY tag:6];
+    UISwitch *autoShade=[UISwitch new];autoShade.on=[MSGPPrefs.shared boolForKey:KAuto];[autoShade addTarget:self action:@selector(autoShadeChanged:) forControlEvents:UIControlEventValueChanged];
+    UILabel *autoLabel=[UILabel new];autoLabel.text=@"Tự làm tối khi bật Dark Mode";autoLabel.numberOfLines=0;
+    UIStackView *autoRow=[[UIStackView alloc]initWithArrangedSubviews:@[autoLabel,autoShade]];autoRow.alignment=UIStackViewAlignmentCenter;autoRow.spacing=8;[self.stack addArrangedSubview:autoRow];
     [self addButton:@"Xóa ảnh và trở về nền gốc" action:@selector(resetImage)];
     UILabel *foot=[UILabel new];foot.text=@"Ảnh chỉ lưu trong ứng dụng trên máy. Bản thử nghiệm áp dụng cho danh sách tin nhắn, không thay ảnh nền từng cuộc chat.";foot.numberOfLines=0;foot.textColor=UIColor.secondaryLabelColor;foot.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];[self.stack addArrangedSubview:foot];
     [self updatePreview];
@@ -343,11 +358,13 @@ __attribute__((constructor)) static void boot(void){
     [s addTarget:self action:@selector(sliderCommit:) forControlEvents:UIControlEventTouchUpInside|UIControlEventTouchUpOutside|UIControlEventTouchCancel];
     [self.stack addArrangedSubview:s];
 }
-- (NSString *)keyForSlider:(UISlider *)s{return s.tag==1?KOpacity:s.tag==2?KBlur:KDark;}
-- (void)sliderPreview:(UISlider *)s{[MSGPPrefs.shared setDouble:s.value forKey:[self keyForSlider:s]];self.preview.alpha=amount(KOpacity);self.shade.alpha=amount(KDark);}
+- (NSString *)keyForSlider:(UISlider *)s{return s.tag==1?KOpacity:s.tag==2?KBlur:s.tag==3?KDark:s.tag==4?KZoom:s.tag==5?KX:KY;}
+- (void)autoShadeChanged:(UISwitch *)s{[MSGPPrefs.shared setBool:s.on forKey:KAuto];[MSGPPrefs.shared commit];[self updatePreview];}
+- (void)viewDidLayoutSubviews{[super viewDidLayoutSubviews];fitWallpaper(self.preview,self.preview.superview);}
+- (void)sliderPreview:(UISlider *)s{[MSGPPrefs.shared setDouble:s.value forKey:[self keyForSlider:s]];self.preview.alpha=amount(KOpacity);self.shade.alpha=effectiveShade(self.shade);fitWallpaper(self.preview,self.preview.superview);}
 - (void)sliderCommit:(UISlider *)s{[self sliderPreview:s];[MSGPPrefs.shared commit];[self updatePreview];}
 - (void)toggleChanged:(UISwitch *)s{[MSGPPrefs.shared setBool:s.on forKey:KOn];[MSGPPrefs.shared commit];}
-- (void)updatePreview{self.preview.image=processedImage();self.preview.alpha=amount(KOpacity);self.shade.alpha=amount(KDark);}
+- (void)updatePreview{self.preview.image=processedImage();self.preview.alpha=amount(KOpacity);self.shade.alpha=effectiveShade(self.shade);fitWallpaper(self.preview,self.preview.superview);}
 - (void)choose{
     PHPickerConfiguration *cfg=[[PHPickerConfiguration alloc]init];cfg.filter=PHPickerFilter.imagesFilter;cfg.selectionLimit=1;
     PHPickerViewController *picker=[[PHPickerViewController alloc]initWithConfiguration:cfg];picker.delegate=self;[self presentViewController:picker animated:YES completion:nil];
