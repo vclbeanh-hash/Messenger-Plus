@@ -9,6 +9,8 @@
 - (void)setTintColor:(UIColor *)color;
 @end
 static NSString *const G=@"lem.chat.nativeGlass";
+static CGFloat glassAmount(NSString *key){return MAX(0,MIN(1,[MSGPPrefs.shared doubleForKey:key]));}
+static BOOL pureGlass(void){return [MSGPPrefs.shared boolForKey:@"lem.glass.pure"];}
 static char kGlass,kOriginal,kInnerOriginal,kLayerOriginal,kLayerApplied,kTint;
 
 static NSMutableOrderedSet<NSString *> *surfaceLog;
@@ -170,7 +172,9 @@ static void fadeSurface(UIView *v,BOOL bubble){
  if(!v)return;
  NSNumber *old=objc_getAssociatedObject(v,&kSurfaceAlpha);
  if(!old){old=@(v.alpha);objc_setAssociatedObject(v,&kSurfaceAlpha,old,1);}
- CGFloat desired=old.doubleValue*(bubble?.56:.12);
+ CGFloat factor=bubble?glassAmount(@"lem.glass.bubbleFill"):glassAmount(@"lem.glass.inputFill");
+ if(pureGlass())factor*=.25;
+ CGFloat desired=old.doubleValue*factor;
  if(fabs(v.alpha-desired)>.001)v.alpha=desired;
  [surfaceViews addObject:v];[activeGlass addObject:[(bubble?@"bubble:surface:":@"input:surface:") stringByAppendingString:NSStringFromClass(v.class)]];
 }
@@ -208,7 +212,7 @@ static void applyGlass(UIView *v){
  UIVisualEffectView *fx=objc_getAssociatedObject(v,&kGlass);
  UIColor *bg=v.backgroundColor,*old=objc_getAssociatedObject(v,&kOriginal);
  if(bg&&CGColorGetAlpha(bg.CGColor)>.1){old=bg;objc_setAssociatedObject(v,&kOriginal,bg,1);}
- UIColor *tint=bubble&&old?[old colorWithAlphaComponent:.72]:nil;
+ UIColor *tint=bubble&&old?[old colorWithAlphaComponent:(pureGlass()?.16:.72)]:nil;
  UIColor *lastTint=objc_getAssociatedObject(v,&kTint);
  if(!fx|| (bubble&&tint&&![lastTint isEqual:tint])){
  UIVisualEffect *effect=[(id)cls effectWithStyle:1];if(!effect)return;
@@ -223,6 +227,8 @@ static void applyGlass(UIView *v){
  }
  fx.frame=v.bounds;fx.layer.cornerRadius=bubble?(v.layer.cornerRadius>1?v.layer.cornerRadius:MIN(v.bounds.size.height*.5,18)):MIN(v.bounds.size.height*.5,30);
  fx.clipsToBounds=YES;
+ fx.layer.borderWidth=glassAmount(@"lem.glass.edge")*.75;
+ fx.layer.borderColor=[UIColor.whiteColor colorWithAlphaComponent:glassAmount(@"lem.glass.edge")*.40].CGColor;
  if(surface)fadeSurface(surface,bubble);
  if(bubble)fixBubbleBacking(v,surface,fx.layer.cornerRadius);
  if(!bubble||!surface)cleanLayers(v,bubble);if(!bubble){clearInner(v,v,0);inspectInput(v);}
