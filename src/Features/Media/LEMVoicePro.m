@@ -43,7 +43,7 @@ static void nvAlert(UIViewController *vc,NSString *title,NSString *msg){
 }
 @interface LEMVoice29State : NSObject <AVAudioPlayerDelegate>
 @property(nonatomic,strong) NSURL *source,*output;
-@property(nonatomic,strong) NSDictionary *fingerprint;
+@property(nonatomic,strong) NSDictionary *fingerprint,*outputFingerprint;
 @property(nonatomic,strong) AVAudioPlayer *player;
 @property(nonatomic,assign) BOOL rendering,heard,submitted,cancelled;
 @property(nonatomic,weak) UIAlertController *progress;
@@ -248,7 +248,7 @@ static BOOL nvRender(NSURL *source,NSURL *dest,NSInteger style,NSString *__stron
  }
 }
 static void nvPlayRendered(UIViewController *vc,LEMVoice29State *st){
- if(!nvSame(vc,st)||!st.output||st.submitted)return;
+ if(!nvSame(vc,st)||!st.output||st.submitted||![nvFingerprint(st.output) isEqual:st.outputFingerprint])return;
  [st.player stop];st.heard=NO;
  NSError *err=nil;st.player=[[AVAudioPlayer alloc]initWithContentsOfURL:st.output error:&err];st.player.delegate=st;
  if(err||![st.player play]){nvEffectState=@"Không phát được file đã xuất";nvAlert(vc,@"Chưa nghe được",nvEffectState);return;}
@@ -269,6 +269,8 @@ static void nvFinishRender(UIViewController *vc,LEMVoice29State *st,BOOL ok,NSSt
  if(progress&&vc.presentedViewController==progress)[progress dismissViewControllerAnimated:YES completion:report];else report();
  return;
  }
+ st.outputFingerprint=nvFingerprint(st.output);
+ if(!st.outputFingerprint){nvStop(vc);nvAlert(vc,@"Không xử lý được",@"Không xác minh được bản xuất.");return;}
  nvRendered++;nvRenderState=@"Đã xuất và kiểm tra audio cùng codec/vỏ file";nvEffectState=nvRenderState;
  UIAlertController *progress=st.progress;
  void (^play)(void)=^{if(objc_getAssociatedObject(vc,&nvEngineKey)==st&&nvSame(vc,st)&&!vc.presentedViewController)nvPlayRendered(vc,st);};
@@ -316,7 +318,7 @@ static void nvConfirmSend(id obj,SEL sel,IMP prior){
  UIViewController *vc=obj;if(!NSThread.isMainThread||!vc.viewIfLoaded.window||vc.presentedViewController)return;
  LEMVoice29State *st=objc_getAssociatedObject(vc,&nvEngineKey);
  if(st.submitted)return;
- if(!nvSame(vc,st)||st.rendering||!st.output||!st.heard||st.style!=nvStyle()||!nvURLIvar(vc)){
+ if(!nvSame(vc,st)||st.rendering||!st.output||!st.heard||st.style!=nvStyle()||!nvURLIvar(vc)||![nvFingerprint(st.output) isEqual:st.outputFingerprint]){
  nvBlocked++;nvSendState=@"Chặn gửi: chưa có file đã nghe hoặc bản ghi thay đổi";
  nvAlert(vc,@"Chưa gửi",@"Bấm Play để xuất file, nghe hết bản đã chỉnh rồi gửi lại. Không tự gửi giọng thật.");return;
  }
@@ -324,7 +326,7 @@ static void nvConfirmSend(id obj,SEL sel,IMP prior){
  __weak UIViewController *w=vc;
  [a addAction:[UIAlertAction actionWithTitle:@"Gửi thử • đã báo người nhận" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
  UIViewController *v=w;Ivar iv=nvURLIvar(v);
- if(!v.viewIfLoaded.window||![MSGPPrefs.shared boolForKey:NV]||objc_getAssociatedObject(v,&nvEngineKey)!=st||!nvSame(v,st)||!st.heard||st.style!=nvStyle()||st.submitted||!iv||!nvFingerprint(st.output)){nvBlocked++;nvEffectState=@"Chặn gửi: điều kiện thay đổi";return;}
+ if(!v.viewIfLoaded.window||![MSGPPrefs.shared boolForKey:NV]||objc_getAssociatedObject(v,&nvEngineKey)!=st||!nvSame(v,st)||!st.heard||st.style!=nvStyle()||st.submitted||!iv||![nvFingerprint(st.output) isEqual:st.outputFingerprint]){nvBlocked++;nvEffectState=@"Chặn gửi: điều kiện thay đổi";return;}
  // Binary confirmed the native send completion reads _recordingUrl, _recordingDuration and _waveformAmplitudes.
  // Leave the replacement URL in the controller for the asynchronous native send; never overwrite original bytes.
  @try{
@@ -343,9 +345,9 @@ static void nvInstallPreview(void){
  Method pm=c?class_getInstanceMethod(c,play):NULL,sm=c?class_getInstanceMethod(c,send):NULL;
  if(nvPlayReady||nvSendReady||!exactMethod(pm,0,'v',"")||!exactMethod(sm,0,'v',""))return;
  IMP originalSend=method_getImplementation(sm),originalPlay=method_getImplementation(pm);
- nvSendReady=installIMP(c,send,imp_implementationWithBlock(^(id obj){if([MSGPPrefs.shared boolForKey:NV]){nvConfirmSend(obj,send,originalSend);return;}((void(*)(id,SEL))originalSend)(obj,send);}),sm);
+ nvSendReady=installIMP(c,send,imp_implementationWithBlock(^(id obj){if([MSGPPrefs.shared boolForKey:NV]){if(nvPlayReady)nvConfirmSend(obj,send,originalSend);else nvAlert(obj,@"Voice chưa sẵn sàng",@"Không tự gửi giọng gốc. Tắt Voice Effects để trở về cách gửi thường.");return;}((void(*)(id,SEL))originalSend)(obj,send);}),sm);
  if(!nvSendReady)return;
- nvPlayReady=installIMP(c,play,imp_implementationWithBlock(^(id obj){if([MSGPPrefs.shared boolForKey:NV]){nvPreview(obj);return;}((void(*)(id,SEL))originalPlay)(obj,play);}),pm);
+ nvPlayReady=installIMP(c,play,imp_implementationWithBlock(^(id obj){if([MSGPPrefs.shared boolForKey:NV]&&nvSendReady){nvPreview(obj);return;}((void(*)(id,SEL))originalPlay)(obj,play);}),pm);
  SEL leave=@selector(viewWillDisappear:);Method lm=class_getInstanceMethod(c,leave);
  if(exactMethod(lm,1,'v',"B")){IMP old=method_getImplementation(lm);installIMP(c,leave,imp_implementationWithBlock(^(id obj,BOOL anim){if([obj isMovingFromParentViewController]||[obj isBeingDismissed]||[[obj navigationController] isBeingDismissed])nvStop(obj);((void(*)(id,SEL,BOOL))old)(obj,leave,anim);}),lm);}
  for(NSString *name in @[@"_HandleCancel",@"_HandleReset",@"_HandleAddRecording"]){
@@ -396,6 +398,7 @@ static void nvHook(NSString *className,NSString *methodName,NSString *label,BOOL
 NSString *LEMVoiceReport(void){
  NSMutableArray *lines=[NSMutableArray arrayWithArray:@[@"LEM Beta 9 • Voice Effects Pro", [NSString stringWithFormat:@"Chẩn đoán: %@",[MSGPPrefs.shared boolForKey:NV]?@"Bật":@"Tắt"],[NSString stringWithFormat:@"Hook cài: %lu",(unsigned long)nvInstalled.count]]];
  for(NSString *name in nvInstalled)[lines addObject:[NSString stringWithFormat:@"%@: %@",name,nvCounts[name]?:@0]];
+ [lines addObject:[NSString stringWithFormat:@"Native Play: %@ • Native Send: %@",nvPlayReady?@"YES":@"NO",nvSendReady?@"YES":@"NO"]];
  [lines addObject:[@"Asset: " stringByAppendingString:nvAssetState]];
  [lines addObject:[@"Kiểu giọng: " stringByAppendingString:nvStyleNames()[nvStyle()]]];
  [lines addObject:[@"Hiệu ứng: " stringByAppendingString:nvEffectState]];
