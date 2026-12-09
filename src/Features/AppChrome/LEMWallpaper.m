@@ -13,7 +13,10 @@ static CGFloat cachedBlur=-1;
 static NSString *lastRoot=@"none";
 static NSUInteger lastLists=0;
 static BOOL updating=NO;
-static NSMutableOrderedSet<NSString *> *listProbe;
+static NSMutableOrderedSet<NSString *> *listProbe,*fillProbe;
+static NSHashTable<UIView *> *activeLists;
+static NSTimer *wallpaperTimer;
+static char kNeutralFill,kNeutralOpaque;
 
 static NSURL *imageURL(void) {
     NSURL *base=[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
@@ -33,13 +36,24 @@ static void clear(UIView *v,char *key){
     if(![v.backgroundColor isEqual:UIColor.clearColor])v.backgroundColor=UIColor.clearColor;
     [cleared addObject:v];
 }
+static void restoreNeutral(UIView *v){
+    id old=objc_getAssociatedObject(v,&kNeutralFill);
+    if(!old)return;
+    if([v.backgroundColor isEqual:UIColor.clearColor])v.backgroundColor=old==NSNull.null?nil:old;
+    NSNumber *opaque=objc_getAssociatedObject(v,&kNeutralOpaque);
+    if(opaque&&!v.opaque)v.opaque=opaque.boolValue;
+    objc_setAssociatedObject(v,&kNeutralFill,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(v,&kNeutralOpaque,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 static void restoreAll(void){
+    [wallpaperTimer invalidate];wallpaperTimer=nil;
+    [activeLists removeAllObjects];
     for(UIView *v in roots.allObjects){
         [objc_getAssociatedObject(v,&kWallpaper) removeFromSuperview];
         objc_setAssociatedObject(v,&kWallpaper,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         restore(v,&kFill);
     }
-    for(UIView *v in cleared.allObjects){restore(v,&kFill);restore(v,&kOldListFill);}
+    for(UIView *v in cleared.allObjects){restoreNeutral(v);restore(v,&kFill);restore(v,&kOldListFill);}
     [roots removeAllObjects];[cleared removeAllObjects];lastRoot=@"none";lastLists=0;
 }
 static UIImage *processedImage(void){
@@ -92,6 +106,38 @@ static void findLists(UIView *root,UIView *v,NSMutableArray<UIView *> *lists,NSU
     if(inboxList(v,root)){[lists addObject:v];return;}
     for(UIView *c in v.subviews)findLists(root,c,lists,depth+1,budget);
 }
+// Clear only neutral backing surfaces spanning most of the inbox width.
+// Do not modify labels, image views, controls, selection states or glass.
+static BOOL neutralBacking(UIView *v){
+    UIColor *color=[v.backgroundColor resolvedColorWithTraitCollection:v.traitCollection];
+    CGFloat r=0,g=0,b=0,a=0,white=0;
+    if(!color)return NO;
+    if(![color getRed:&r green:&g blue:&b alpha:&a]){
+        if(![color getWhite:&white alpha:&a])return NO;
+        r=g=b=white;
+    }
+    CGFloat hi=MAX(r,MAX(g,b)),lo=MIN(r,MIN(g,b));
+    return a>.50 && hi-lo<.09 && (hi>.86||hi<.18);
+}
+static void clearNeutral(UIView *v,UIView *list,NSUInteger depth,NSUInteger *budget){
+    if(!v||!*budget||depth>13||v.hidden||v.alpha<.01)return;
+    (*budget)--;
+    if([v isKindOfClass:UILabel.class]||[v isKindOfClass:UIImageView.class]||[v isKindOfClass:UIControl.class]||[v isKindOfClass:UIVisualEffectView.class]||[v isKindOfClass:UITextView.class]||[v isKindOfClass:UITextField.class])return;
+    NSString *name=NSStringFromClass(v.class),*n=name.lowercaseString;
+    if([n containsString:@"avatar"]||[n containsString:@"badge"]||[n containsString:@"reaction"]||[n containsString:@"separator"]||[n containsString:@"highlight"]||[n containsString:@"selected"]||[n containsString:@"glass"])return;
+    CGRect f=[v convertRect:v.bounds toView:list];
+    BOOL wide=f.size.width>=list.bounds.size.width*.72&&f.size.height>=28;
+    if(wide&&neutralBacking(v)){
+        if(!objc_getAssociatedObject(v,&kNeutralFill)){
+            objc_setAssociatedObject(v,&kNeutralFill,v.backgroundColor?:NSNull.null,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(v,&kNeutralOpaque,@(v.opaque),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        v.backgroundColor=UIColor.clearColor;v.opaque=NO;
+        [cleared addObject:v];
+        if(fillProbe.count<24)[fillProbe addObject:[NSString stringWithFormat:@"%@ %.0fx%.0f",name,f.size.width,f.size.height]];
+    }
+    for(UIView *child in v.subviews)clearNeutral(child,list,depth+1,budget);
+}
 static void clearList(UIView *list,UIView *root){
     for(UIView *p=list;p && p!=root;p=p.superview)clear(p,&kOldListFill);
     if([list isKindOfClass:UITableView.class]){
@@ -102,6 +148,17 @@ static void clearList(UIView *list,UIView *root){
         UICollectionView *c=(id)list;
         if(c.backgroundView)clear(c.backgroundView,&kOldListFill);
         for(UICollectionViewCell *cell in c.visibleCells){clear(cell,&kOldListFill);clear(cell.contentView,&kOldListFill);if(cell.backgroundView)clear(cell.backgroundView,&kOldListFill);}
+    }
+    NSUInteger budget=2200;
+    clearNeutral(list,list,0,&budget);
+}
+static void updateListSurfaces(void){
+    if(updating||![MSGPPrefs.shared boolForKey:KOn])return;
+    for(UIView *root in roots.allObjects){
+        if(!root.window||root.hidden)continue;
+        for(UIView *list in activeLists.allObjects){
+            if(list.window&&[list isDescendantOfView:root])clearList(list,root);
+        }
     }
 }
 void LEMApplyInboxWallpaper(UIView *wordmark){
@@ -132,19 +189,25 @@ void LEMApplyInboxWallpaper(UIView *wordmark){
         objc_setAssociatedObject(root,&kWallpaper,container,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [root insertSubview:container atIndex:0];[roots addObject:root];
     }
-    container.frame=root.bounds;container.backgroundColor=UIColor.blackColor;
+    container.frame=root.bounds;container.backgroundColor=UIColor.systemBackgroundColor;
     UIImageView *image=(id)[container viewWithTag:1];image.image=img;image.alpha=amount(KOpacity);
     [container viewWithTag:2].alpha=amount(KDark);
     clear(root,&kFill);
     // Only clear the known inbox list and the path from header to its container.
     for(UIView *p=wordmark.superview;p&&p!=root;p=p.superview)clear(p,&kOldListFill);
-    for(UIView *list in lists)clearList(list,root);
+    [activeLists removeAllObjects];
+    [fillProbe removeAllObjects];
+    for(UIView *list in lists){[activeLists addObject:list];clearList(list,root);}
+    if(!wallpaperTimer){
+        wallpaperTimer=[NSTimer timerWithTimeInterval:.75 repeats:YES block:^(NSTimer *timer){updateListSurfaces();}];
+        [NSRunLoop.mainRunLoop addTimer:wallpaperTimer forMode:NSRunLoopCommonModes];
+    }
     lastRoot=NSStringFromClass(root.class);lastLists=lists.count;
     updating=NO;
 }
 NSString *LEMWallpaperReport(void){
-    return [NSString stringWithFormat:@"Ảnh nền: %@ | ảnh %@ | opacity %.0f%% | blur %.0f%% | tối %.0f%%\nInbox host: %@ | danh sách %lu | view nền %lu\nInbox probes: %@",
-       [MSGPPrefs.shared boolForKey:KOn]?@"ON":@"OFF",[NSFileManager.defaultManager fileExistsAtPath:imageURL().path]?@"có":@"không",amount(KOpacity)*100,amount(KBlur)*100,amount(KDark)*100,lastRoot,(unsigned long)lastLists,(unsigned long)roots.count,[[listProbe array] componentsJoinedByString:@" | "]];
+    return [NSString stringWithFormat:@"Ảnh nền: %@ | ảnh %@ | opacity %.0f%% | blur %.0f%% | tối %.0f%%\nInbox host: %@ | danh sách %lu | view nền %lu\nInbox probes: %@\nWallpaper cleared: %lu | %@ ",
+       [MSGPPrefs.shared boolForKey:KOn]?@"ON":@"OFF",[NSFileManager.defaultManager fileExistsAtPath:imageURL().path]?@"có":@"không",amount(KOpacity)*100,amount(KBlur)*100,amount(KDark)*100,lastRoot,(unsigned long)lastLists,(unsigned long)roots.count,[[listProbe array] componentsJoinedByString:@" | "],(unsigned long)cleared.count,[[fillProbe array] componentsJoinedByString:@" | "]];
 }
 static void refresh(void){
     for(UIView *w in wordmarks.allObjects)if(w.window){LEMApplyInboxWallpaper(w);return;}
@@ -152,7 +215,7 @@ static void refresh(void){
 }
 __attribute__((constructor)) static void boot(void){
     dispatch_async(dispatch_get_main_queue(), ^{
-        roots=[NSHashTable weakObjectsHashTable];wordmarks=[NSHashTable weakObjectsHashTable];cleared=[NSHashTable weakObjectsHashTable];listProbe=[NSMutableOrderedSet new];
+        roots=[NSHashTable weakObjectsHashTable];wordmarks=[NSHashTable weakObjectsHashTable];cleared=[NSHashTable weakObjectsHashTable];listProbe=[NSMutableOrderedSet new];fillProbe=[NSMutableOrderedSet new];activeLists=[NSHashTable weakObjectsHashTable];
         [NSNotificationCenter.defaultCenter addObserverForName:MSGPSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){refresh();}];
     });
 }
@@ -174,7 +237,7 @@ __attribute__((constructor)) static void boot(void){
     UILabel *title=[UILabel new];title.text=@"Bật ảnh nền riêng";title.font=[UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     self.toggle=[UISwitch new];self.toggle.on=[MSGPPrefs.shared boolForKey:KOn];[self.toggle addTarget:self action:@selector(toggleChanged:) forControlEvents:UIControlEventValueChanged];
     UIStackView *row=[[UIStackView alloc]initWithArrangedSubviews:@[title,self.toggle]];row.axis=UILayoutConstraintAxisHorizontal;row.alignment=UIStackViewAlignmentCenter;[self.stack addArrangedSubview:row];
-    UIView *frame=[UIView new];frame.backgroundColor=UIColor.blackColor;frame.layer.cornerRadius=20;frame.clipsToBounds=YES;[frame.heightAnchor constraintEqualToConstant:260].active=YES;
+    UIView *frame=[UIView new];frame.backgroundColor=UIColor.systemBackgroundColor;frame.layer.cornerRadius=20;frame.clipsToBounds=YES;[frame.heightAnchor constraintEqualToConstant:260].active=YES;
     self.preview=[[UIImageView alloc]init];self.preview.contentMode=UIViewContentModeScaleAspectFill;self.preview.clipsToBounds=YES;self.preview.translatesAutoresizingMaskIntoConstraints=NO;[frame addSubview:self.preview];
     self.shade=[UIView new];self.shade.backgroundColor=UIColor.blackColor;self.shade.userInteractionEnabled=NO;self.shade.translatesAutoresizingMaskIntoConstraints=NO;[frame addSubview:self.shade];
     for(UIView *v in @[self.preview,self.shade])[NSLayoutConstraint activateConstraints:@[[v.topAnchor constraintEqualToAnchor:frame.topAnchor],[v.bottomAnchor constraintEqualToAnchor:frame.bottomAnchor],[v.leadingAnchor constraintEqualToAnchor:frame.leadingAnchor],[v.trailingAnchor constraintEqualToAnchor:frame.trailingAnchor]]];
