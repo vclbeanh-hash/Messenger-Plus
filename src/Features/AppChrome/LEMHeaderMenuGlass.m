@@ -9,7 +9,7 @@
 
 static char kHeaderFX,kMenuFX,kOriginalFill,kOriginalBorder,kSaved;
 static NSHashTable<UIView *> *headerHosts,*menuHosts;
-static NSMutableSet<NSString *> *menuCandidates;
+static NSMutableSet<NSString *> *menuCandidates,*menuSeen;
 static BOOL enabled(void){return [MSGPPrefs.shared boolForKey:@"lem.chat.nativeGlass"];}
 static BOOL usable(UIView *v){return v.window && !v.hidden && v.alpha>.01;}
 static UIVisualEffectView *makeGlass(BOOL capsule, CGFloat radius) {
@@ -121,7 +121,7 @@ static void applyMenu(UIView *v,NSInteger kind){
         objc_setAssociatedObject(v,&kOriginalFill,fill?:NSNull.null,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(v,&kOriginalBorder,@(v.layer.borderWidth),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(v,&kSaved,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [v insertSubview:fx atIndex:0];[menuHosts addObject:v];
+        [v insertSubview:fx atIndex:0];[menuHosts addObject:v];[menuSeen addObject:NSStringFromClass(v.class)];
         NSLog(@"[LEM Glass] message menu %ld %@",(long)kind,NSStringFromClass(v.class));
     }
     fx.frame=v.bounds;fx.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
@@ -145,7 +145,7 @@ static void installMenus(void){
 }
 __attribute__((constructor)) static void start(void){
     dispatch_async(dispatch_get_main_queue(), ^{
-        headerHosts=[NSHashTable weakObjectsHashTable];menuHosts=[NSHashTable weakObjectsHashTable];menuCandidates=[NSMutableSet new];
+        headerHosts=[NSHashTable weakObjectsHashTable];menuHosts=[NSHashTable weakObjectsHashTable];menuCandidates=[NSMutableSet new];menuSeen=[NSMutableSet new];
         installMenus();
         for(NSNumber *delay in @[@2,@8,@20,@45])dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay.doubleValue*NSEC_PER_SEC)),dispatch_get_main_queue(),^{installMenus();});
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){installMenus();}];
@@ -160,5 +160,5 @@ NSString *LEMHeaderMenuReport(void){
  NSMutableArray *hits=[NSMutableArray new];
  for(UIView *v in menuHosts.allObjects)if(objc_getAssociatedObject(v,&kMenuFX))[hits addObject:NSStringFromClass(v.class)];
  NSUInteger header=0;for(UIView *v in headerHosts.allObjects)if(objc_getAssociatedObject(v,&kHeaderFX))header++;
- return [NSString stringWithFormat:@"Header glass: %lu\nMenu glass: %@\nMenu candidates: %@",(unsigned long)header,[hits componentsJoinedByString:@", "],[[[menuCandidates allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "]?:@"none"];
+ return [NSString stringWithFormat:@"Header glass: %lu\nMenu glass: %@\nMenu seen: %@\nMenu candidates: %@",(unsigned long)header,[hits componentsJoinedByString:@", "],[[[menuSeen allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "],[[[menuCandidates allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "]?:@"none"];
 }
