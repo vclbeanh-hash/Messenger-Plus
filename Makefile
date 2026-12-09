@@ -38,6 +38,7 @@ MessengerPlus_FILES = \
 	src/Features/AppChrome/LEMGlassControls.m \
 	src/Features/AppChrome/LEMClean.m \
 	src/Features/Privacy/LEMPrivacyPro.m \
+	src/Features/Privacy/LEMRecallLab.m \
 	src/Features/AppIcons/MSGPAppIconController.m \
 	src/Features/AppIcons/MSGPAppIconHooks.xm \
 	src/Features/Cache/MSGPCacheCleaner.m \
