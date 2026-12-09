@@ -708,7 +708,7 @@ static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
                               MSGPL(@"row.appicon.desc"), @"app.badge", NO),
                 MSGPTabBarStyleRow(),
                 MSGPSwitchRow(@"lem.chat.nativeGlass", @"Liquid Glass đoạn chat",
-                              @"Kính Apple cho ô nhập và bong bóng tin nhắn", @"sparkles"),
+                              @"Kính Apple cho ô nhập, bong bóng, header và menu tin nhắn", @"sparkles"),
             ]),
         ]},
         @{ kRowTitle : MSGPL(@"cat.subscriber.title"), kRowDesc : MSGPL(@"cat.subscriber.summary"),
