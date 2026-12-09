@@ -65,6 +65,8 @@ static NSString *const kActionLanguage   = @"language";
 static NSString *const kActionClearCache = @"clearCache";
 static NSString *const kActionCacheSchedule = @"cacheSchedule";
 static NSString *const kActionTabBarStyle   = @"tabBarStyle";
+static NSString *const kActionWordmark = @"lemWordmark";
+static NSString *const kLEMWordmarkText = @"lem.customWordmark";
 static NSString *const kActionWelcome    = @"welcome";
 static NSString *const kActionCheckUpdate = @"checkUpdate";
 static NSString *const kActionLogExport  = @"logExport";
@@ -481,7 +483,8 @@ static UIImage *MSGPScaledIcon(UIImage *image, CGFloat side) {
                            isPicker ||
                            [row[kRowKey] isEqualToString:kActionAppIcon] ||
                            [row[kRowKey] isEqualToString:kActionLanguage] ||
-                           [row[kRowKey] isEqualToString:kActionWelcome];
+                           [row[kRowKey] isEqualToString:kActionWelcome] ||
+                           [row[kRowKey] isEqualToString:kActionWordmark];
         if (showChevron) {
             UIImageView *chevron = [[UIImageView alloc] initWithImage:
                 [UIImage msgp_symbolNamed:(isPicker ? @"chevron.up.chevron.down" : @"chevron.right")
@@ -707,6 +710,8 @@ static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
                 MSGPActionRow(kActionAppIcon, MSGPL(@"row.appicon.title"),
                               MSGPL(@"row.appicon.desc"), @"app.badge", NO),
                 MSGPTabBarStyleRow(),
+                MSGPActionRow(kActionWordmark, @"Đổi chữ Messenger",
+                              @"Tùy chỉnh chữ ở đầu danh sách tin nhắn", @"textformat", NO),
                 MSGPSwitchRow(@"lem.chat.nativeGlass", @"Liquid Glass đoạn chat",
                               @"Kính Apple cho ô nhập, bong bóng, header và menu tin nhắn", @"sparkles"),
             ]),
@@ -907,6 +912,8 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
         [self clearCache];
     } else if ([action isEqualToString:kActionCacheSchedule]) {
         [self presentCacheSchedulePicker];
+    } else if ([action isEqualToString:kActionWordmark]) {
+        [self presentLEMWordmarkEditor];
     } else if ([action isEqualToString:kActionTabBarStyle]) {
         [self presentTabBarStylePicker];
     } else if ([action isEqualToString:kActionWelcome]) {
@@ -943,6 +950,38 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     [self reloadCurrentCategory];
+}
+
+- (void)presentLEMWordmarkEditor {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Đổi chữ Messenger"
+        message:@"Nhập tên của anh, tối đa 24 ký tự. Để trống để dùng logo gốc."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"messenger";
+        field.text = [MSGPPrefs.shared stringForKey:kLEMWordmarkText];
+        field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+        field.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    __weak UIAlertController *weakAlert = alert;
+    __weak __typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Lưu" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSString *value = [weakAlert.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (value.length > 24) {
+            NSUInteger end = [value rangeOfComposedCharacterSequenceAtIndex:23].location;
+            value = [value substringToIndex:end];
+        }
+        [MSGPPrefs.shared setString:value.length ? value : nil forKey:kLEMWordmarkText];
+        [MSGPPrefs.shared commit];
+        [weakSelf reloadCurrentCategory];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Khôi phục chữ gốc" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        [MSGPPrefs.shared setString:nil forKey:kLEMWordmarkText];
+        [MSGPPrefs.shared commit];
+        [weakSelf reloadCurrentCategory];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 /// What the floating tab bar is made of.
