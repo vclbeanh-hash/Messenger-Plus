@@ -33,6 +33,7 @@ MessengerPlus_FILES = \
 	src/Features/AppChrome/MSGPChromeHooks.xm \
 	src/Features/AppChrome/LEMChatGlass.m \
 	src/Features/AppChrome/LEMHeaderMenuGlass.m \
+	src/Features/AppChrome/LEMWallpaper.m \
 	src/Features/AppIcons/MSGPAppIconController.m \
 	src/Features/AppIcons/MSGPAppIconHooks.xm \
 	src/Features/Cache/MSGPCacheCleaner.m \
@@ -94,7 +95,7 @@ MSGP_INCLUDE_DIRS = \
 MessengerPlus_CFLAGS  = -fobjc-arc -Wno-deprecated-declarations \
 	-DMSGP_VERSION='@"$(MSGP_VERSION)"' \
 	$(addprefix -I,$(MSGP_INCLUDE_DIRS))
-MessengerPlus_FRAMEWORKS = UIKit Foundation Photos PhotosUI QuartzCore CoreGraphics CoreText AVFoundation CoreMedia Security WebKit UserNotifications
+MessengerPlus_FRAMEWORKS = UIKit Foundation Photos PhotosUI QuartzCore CoreImage CoreGraphics CoreText AVFoundation CoreMedia Security WebKit UserNotifications
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
