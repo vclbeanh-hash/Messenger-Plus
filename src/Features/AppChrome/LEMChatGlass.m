@@ -262,7 +262,7 @@ static void LEMInstallChatGlass(void) {
   Class c=objc_getClass(targets[i]); if(!c)continue;
   NSString *name=NSStringFromClass(c);
   if([installed containsObject:name])continue;
-  if(viewHook(targets[i])){[installed addObject:name];NSLog(@"[LEM Chat Glass] installed %@",name);}
+  if(viewHook(targets[i])){[installed addObject:name];[installedGlass addObject:name];NSLog(@"[LEM Chat Glass] installed %@",name);}
  }
 }
 __attribute__((constructor)) static void LEMChatGlassBoot(void) {
@@ -277,4 +277,8 @@ __attribute__((constructor)) static void LEMChatGlassBoot(void) {
   [NSNotificationCenter.defaultCenter addObserverForName:MSGPSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){LEMRefreshGlass();}];
   [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){LEMInstallChatGlass();}];
  });
+}
+
+NSString *LEMChatGlassReport(void) {
+ return [NSString stringWithFormat:@"Chat glass: %@ | native %@ | active views %lu\nHooks: %@\nSurfaces: %@",[MSGPPrefs.shared boolForKey:G]?@"ON":@"OFF",NSClassFromString(@"UIGlassEffect")?@"YES":@"NO",(unsigned long)glassViews.count,[installedGlass componentsJoinedByString:@", "]?:@"none",[[activeGlass allObjects] componentsJoinedByString:@", "]?:@"none"];
 }
