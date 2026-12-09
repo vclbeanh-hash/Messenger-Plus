@@ -56,6 +56,7 @@ static NSString *const kSuiteName = @"com.shajon.msgplus";
         MSGPKeyAutoClearCache : @NO,
         MSGPKeyCacheSchedule : @"24",
         MSGPKeyTabBarStyle : @"glass",
+        @"lem.chat.nativeGlass" : @YES,
         MSGPKeyHidePeopleTab : @NO,
         MSGPKeyHideNotificationsTab : @NO,
         MSGPKeyNotifyUpdates : @YES,
