@@ -4,6 +4,7 @@
 #import <PhotosUI/PhotosUI.h>
 #import <CoreImage/CoreImage.h>
 #import <objc/runtime.h>
+#import <QuartzCore/QuartzCore.h>
 
 static NSString *const KOn=@"lem.wallpaper.enabled", *const KOpacity=@"lem.wallpaper.opacity", *const KBlur=@"lem.wallpaper.blur", *const KDark=@"lem.wallpaper.dark";
 static char kFill,kWallpaper,kOldListFill;
@@ -16,7 +17,9 @@ static BOOL updating=NO;
 static NSMutableOrderedSet<NSString *> *listProbe,*fillProbe;
 static NSHashTable<UIView *> *activeLists;
 static NSTimer *wallpaperTimer;
-static char kNeutralFill,kNeutralOpaque;
+static char kNeutralFill,kNeutralOpaque,kLayerFill,kLayerOpaque;
+static NSHashTable<CALayer *> *clearedLayers;
+static NSMutableOrderedSet<NSString *> *rowProbe;
 
 static NSURL *imageURL(void) {
     NSURL *base=[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
@@ -38,8 +41,7 @@ static void clear(UIView *v,char *key){
 }
 static void restoreNeutral(UIView *v){
     id old=objc_getAssociatedObject(v,&kNeutralFill);
-    if(!old)return;
-    if([v.backgroundColor isEqual:UIColor.clearColor])v.backgroundColor=old==NSNull.null?nil:old;
+    if(old&&[v.backgroundColor isEqual:UIColor.clearColor])v.backgroundColor=old==NSNull.null?nil:old;
     NSNumber *opaque=objc_getAssociatedObject(v,&kNeutralOpaque);
     if(opaque&&!v.opaque)v.opaque=opaque.boolValue;
     objc_setAssociatedObject(v,&kNeutralFill,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -48,6 +50,13 @@ static void restoreNeutral(UIView *v){
 static void restoreAll(void){
     [wallpaperTimer invalidate];wallpaperTimer=nil;
     [activeLists removeAllObjects];
+    for(CALayer *l in clearedLayers.allObjects){
+        id old=objc_getAssociatedObject(l,&kLayerFill);
+        if(old&&(!l.backgroundColor||CGColorGetAlpha(l.backgroundColor)<.01))l.backgroundColor=old==NSNull.null?NULL:(__bridge CGColorRef)old;
+        NSNumber *opaque=objc_getAssociatedObject(l,&kLayerOpaque);if(opaque&&!l.opaque)l.opaque=opaque.boolValue;
+        objc_setAssociatedObject(l,&kLayerFill,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);objc_setAssociatedObject(l,&kLayerOpaque,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [clearedLayers removeAllObjects];
     for(UIView *v in roots.allObjects){
         [objc_getAssociatedObject(v,&kWallpaper) removeFromSuperview];
         objc_setAssociatedObject(v,&kWallpaper,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -108,8 +117,7 @@ static void findLists(UIView *root,UIView *v,NSMutableArray<UIView *> *lists,NSU
 }
 // Clear only neutral backing surfaces spanning most of the inbox width.
 // Do not modify labels, image views, controls, selection states or glass.
-static BOOL neutralBacking(UIView *v){
-    UIColor *color=[v.backgroundColor resolvedColorWithTraitCollection:v.traitCollection];
+static BOOL neutralColor(UIColor *color){
     CGFloat r=0,g=0,b=0,a=0,white=0;
     if(!color)return NO;
     if(![color getRed:&r green:&g blue:&b alpha:&a]){
@@ -119,22 +127,46 @@ static BOOL neutralBacking(UIView *v){
     CGFloat hi=MAX(r,MAX(g,b)),lo=MIN(r,MIN(g,b));
     return a>.50 && hi-lo<.09 && (hi>.86||hi<.18);
 }
+static BOOL neutralBacking(UIView *v){return neutralColor([v.backgroundColor resolvedColorWithTraitCollection:v.traitCollection]);}
+static void clearBackingLayer(CALayer *layer,CGFloat minWidth,NSUInteger depth,NSUInteger *budget){
+    if(!layer||!*budget||depth>5||layer.hidden||layer.opacity<.01)return;(*budget)--;
+    if([layer.delegate isKindOfClass:UIView.class]||[layer isKindOfClass:CATextLayer.class])return;
+    if(layer.bounds.size.width>=minWidth&&layer.bounds.size.height>=24&&layer.backgroundColor&&neutralColor([UIColor colorWithCGColor:layer.backgroundColor])){
+        if(!objc_getAssociatedObject(layer,&kLayerFill)){
+            objc_setAssociatedObject(layer,&kLayerFill,(__bridge id)layer.backgroundColor,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(layer,&kLayerOpaque,@(layer.opaque),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        layer.backgroundColor=UIColor.clearColor.CGColor;layer.opaque=NO;[clearedLayers addObject:layer];
+    }
+    for(CALayer *child in layer.sublayers)clearBackingLayer(child,minWidth,depth+1,budget);
+}
 static void clearNeutral(UIView *v,UIView *list,NSUInteger depth,NSUInteger *budget){
-    if(!v||!*budget||depth>13||v.hidden||v.alpha<.01)return;
+    if(!v||!*budget||depth>24||v.hidden||v.alpha<.01)return;
     (*budget)--;
-    if([v isKindOfClass:UILabel.class]||[v isKindOfClass:UIImageView.class]||[v isKindOfClass:UIControl.class]||[v isKindOfClass:UIVisualEffectView.class]||[v isKindOfClass:UITextView.class]||[v isKindOfClass:UITextField.class])return;
+    if([v isKindOfClass:UILabel.class]||[v isKindOfClass:UIControl.class]||[v isKindOfClass:UIVisualEffectView.class]||[v isKindOfClass:UITextView.class]||[v isKindOfClass:UITextField.class])return;
     NSString *name=NSStringFromClass(v.class),*n=name.lowercaseString;
     if([n containsString:@"avatar"]||[n containsString:@"badge"]||[n containsString:@"reaction"]||[n containsString:@"separator"]||[n containsString:@"highlight"]||[n containsString:@"selected"]||[n containsString:@"glass"])return;
     CGRect f=[v convertRect:v.bounds toView:list];
-    BOOL wide=f.size.width>=list.bounds.size.width*.72&&f.size.height>=28;
-    if(wide&&neutralBacking(v)){
+    BOOL wide=f.size.width>=list.bounds.size.width*.72&&f.size.height>=24;
+    BOOL strip=f.size.width>=list.bounds.size.width*.60&&f.size.height>=24&&f.size.height<=48;
+    if((wide||strip)&&neutralBacking(v)){
         if(!objc_getAssociatedObject(v,&kNeutralFill)){
             objc_setAssociatedObject(v,&kNeutralFill,v.backgroundColor?:NSNull.null,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            objc_setAssociatedObject(v,&kNeutralOpaque,@(v.opaque),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if(!objc_getAssociatedObject(v,&kNeutralOpaque))objc_setAssociatedObject(v,&kNeutralOpaque,@(v.opaque),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         v.backgroundColor=UIColor.clearColor;v.opaque=NO;
         [cleared addObject:v];
         if(fillProbe.count<24)[fillProbe addObject:[NSString stringWithFormat:@"%@ %.0fx%.0f",name,f.size.width,f.size.height]];
+    }
+    if(wide||strip){
+        if(v.opaque&&! [v isKindOfClass:UIImageView.class]){
+            if(!objc_getAssociatedObject(v,&kNeutralOpaque))objc_setAssociatedObject(v,&kNeutralOpaque,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            v.opaque=NO;[cleared addObject:v];
+        }
+        NSUInteger layerBudget=80;for(CALayer *layer in v.layer.sublayers)clearBackingLayer(layer,list.bounds.size.width*.60,0,&layerBudget);
+        if(rowProbe.count<40){
+            [rowProbe addObject:[NSString stringWithFormat:@"%@ %.0fx%.0f | fill %d opaque %d contents %d layers %lu",name,f.size.width,f.size.height,neutralBacking(v),v.opaque,v.layer.contents!=nil,(unsigned long)v.layer.sublayers.count]];
+        }
     }
     for(UIView *child in v.subviews)clearNeutral(child,list,depth+1,budget);
 }
@@ -149,8 +181,11 @@ static void clearList(UIView *list,UIView *root){
         if(c.backgroundView)clear(c.backgroundView,&kOldListFill);
         for(UICollectionViewCell *cell in c.visibleCells){clear(cell,&kOldListFill);clear(cell.contentView,&kOldListFill);if(cell.backgroundView)clear(cell.backgroundView,&kOldListFill);}
     }
-    NSUInteger budget=2200;
+    NSUInteger budget=5500;
     clearNeutral(list,list,0,&budget);
+    if([list isKindOfClass:UITableView.class]){
+        for(UITableViewCell *cell in ((UITableView *)list).visibleCells){NSUInteger rowBudget=600;clearNeutral(cell,list,0,&rowBudget);}
+    }
 }
 static void updateListSurfaces(void){
     if(updating||![MSGPPrefs.shared boolForKey:KOn])return;
@@ -196,7 +231,7 @@ void LEMApplyInboxWallpaper(UIView *wordmark){
     // Only clear the known inbox list and the path from header to its container.
     for(UIView *p=wordmark.superview;p&&p!=root;p=p.superview)clear(p,&kOldListFill);
     [activeLists removeAllObjects];
-    [fillProbe removeAllObjects];
+    [fillProbe removeAllObjects];[rowProbe removeAllObjects];
     for(UIView *list in lists){[activeLists addObject:list];clearList(list,root);}
     if(!wallpaperTimer){
         wallpaperTimer=[NSTimer timerWithTimeInterval:.75 repeats:YES block:^(NSTimer *timer){updateListSurfaces();}];
@@ -206,8 +241,8 @@ void LEMApplyInboxWallpaper(UIView *wordmark){
     updating=NO;
 }
 NSString *LEMWallpaperReport(void){
-    return [NSString stringWithFormat:@"Ảnh nền: %@ | ảnh %@ | opacity %.0f%% | blur %.0f%% | tối %.0f%%\nInbox host: %@ | danh sách %lu | view nền %lu\nInbox probes: %@\nWallpaper cleared: %lu | %@ ",
-       [MSGPPrefs.shared boolForKey:KOn]?@"ON":@"OFF",[NSFileManager.defaultManager fileExistsAtPath:imageURL().path]?@"có":@"không",amount(KOpacity)*100,amount(KBlur)*100,amount(KDark)*100,lastRoot,(unsigned long)lastLists,(unsigned long)roots.count,[[listProbe array] componentsJoinedByString:@" | "],(unsigned long)cleared.count,[[fillProbe array] componentsJoinedByString:@" | "]];
+    return [NSString stringWithFormat:@"Ảnh nền: %@ | ảnh %@ | opacity %.0f%% | blur %.0f%% | tối %.0f%%\nInbox host: %@ | danh sách %lu | view nền %lu\nInbox probes: %@\nWallpaper cleared: %lu | %@\nBacking layers: %lu\nRow probes: %@",
+       [MSGPPrefs.shared boolForKey:KOn]?@"ON":@"OFF",[NSFileManager.defaultManager fileExistsAtPath:imageURL().path]?@"có":@"không",amount(KOpacity)*100,amount(KBlur)*100,amount(KDark)*100,lastRoot,(unsigned long)lastLists,(unsigned long)roots.count,[[listProbe array] componentsJoinedByString:@" | "],(unsigned long)cleared.count,[[fillProbe array] componentsJoinedByString:@" | "],(unsigned long)clearedLayers.count,[[rowProbe array] componentsJoinedByString:@" | "]];
 }
 static void refresh(void){
     for(UIView *w in wordmarks.allObjects)if(w.window){LEMApplyInboxWallpaper(w);return;}
@@ -215,7 +250,7 @@ static void refresh(void){
 }
 __attribute__((constructor)) static void boot(void){
     dispatch_async(dispatch_get_main_queue(), ^{
-        roots=[NSHashTable weakObjectsHashTable];wordmarks=[NSHashTable weakObjectsHashTable];cleared=[NSHashTable weakObjectsHashTable];listProbe=[NSMutableOrderedSet new];fillProbe=[NSMutableOrderedSet new];activeLists=[NSHashTable weakObjectsHashTable];
+        roots=[NSHashTable weakObjectsHashTable];wordmarks=[NSHashTable weakObjectsHashTable];cleared=[NSHashTable weakObjectsHashTable];listProbe=[NSMutableOrderedSet new];fillProbe=[NSMutableOrderedSet new];activeLists=[NSHashTable weakObjectsHashTable];clearedLayers=[NSHashTable weakObjectsHashTable];rowProbe=[NSMutableOrderedSet new];
         [NSNotificationCenter.defaultCenter addObserverForName:MSGPSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){refresh();}];
     });
 }
