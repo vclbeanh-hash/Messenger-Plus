@@ -172,3 +172,131 @@ NSString *LEMHeaderMenuReport(void){
  NSUInteger header=0;for(UIView *v in headerHosts.allObjects)if(objc_getAssociatedObject(v,&kHeaderFX))header++;
  return [NSString stringWithFormat:@"Header glass: %lu\nMenu glass: %@\nMenu seen: %@\nMenu candidates: %@\nMenu probes: %@",(unsigned long)header,[hits componentsJoinedByString:@", "],[[[menuSeen allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "],[[[menuCandidates allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "]?:@"none",[[menuProbe allValues] componentsJoinedByString:@" | "]];
 }
+
+
+// LEM UI inspector: explicitly armed, one tap, structural metadata only.
+// No text, accessibility labels, images, account identifiers, or network export.
+static NSString *const LEMHideInstantKey=@"lem.instant.hide";
+static char kInstantSaved;
+static NSHashTable<UIView *> *instantHidden;
+static NSMutableOrderedSet<NSString *> *instantSeen;
+static NSString *lastUIPick;
+static BOOL pickArmed;
+static NSMutableArray<UITapGestureRecognizer *> *pickGestures;
+static NSUInteger pickGeneration;
+static BOOL instantClass(UIView *v){
+    NSString *n=NSStringFromClass(v.class);
+    return [n isEqualToString:@"MSGInstantsPileView"]||
+           [n hasSuffix:@".MSGInstantsPileView"]||
+           [n hasSuffix:@"MSGInstantsFabPileView"]||
+           [n hasSuffix:@"MSGInstantsFabPileContainerView"]||
+           [n hasSuffix:@"MSGInstantsPileCreationCardView"]||
+           [n hasSuffix:@"MSGInstantsFabPileBadgeView"];
+}
+static BOOL instantGeometry(UIView *v){
+    UIWindow *w=v.window;if(!w)return NO;
+    CGRect b=[v convertRect:v.bounds toView:w];
+    return b.size.width>=12 && b.size.width<=w.bounds.size.width*.58 &&
+      b.size.height>=12 && b.size.height<=w.bounds.size.height*.48 &&
+      CGRectGetMidX(b)>w.bounds.size.width*.65 &&
+      CGRectGetMidY(b)>w.bounds.size.height*.50;
+}
+static void instantRestore(UIView *v){
+    NSArray *saved=objc_getAssociatedObject(v,&kInstantSaved);
+    if(!saved)return;
+    v.hidden=[saved[0] boolValue];v.userInteractionEnabled=[saved[1] boolValue];
+    objc_setAssociatedObject(v,&kInstantSaved,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static void instantApply(UIView *v){
+    if(!NSThread.isMainThread||!instantHidden||!instantClass(v))return;
+    if(![MSGPPrefs.shared boolForKey:LEMHideInstantKey]){instantRestore(v);return;}
+    if(!instantGeometry(v))return;
+    for(UIView *p=v.superview;p;p=p.superview)if(objc_getAssociatedObject(p,&kInstantSaved))return;
+    if(instantSeen.count<24)[instantSeen addObject:NSStringFromClass(v.class)];
+    if(!objc_getAssociatedObject(v,&kInstantSaved)){
+        if(v.hidden)return;
+        objc_setAssociatedObject(v,&kInstantSaved,@[@(v.hidden),@(v.userInteractionEnabled)],OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [instantHidden addObject:v];
+    }
+    if(!v.hidden)v.hidden=YES;
+    if(v.userInteractionEnabled)v.userInteractionEnabled=NO;
+}
+static void instantScan(UIView *v,NSUInteger depth,NSUInteger *budget){
+    if(!v||!*budget||depth>24)return;(*budget)--;
+    if(instantClass(v))instantApply(v);
+    if(v.hidden||[v isKindOfClass:UIVisualEffectView.class])return;
+    for(UIView *sub in v.subviews)instantScan(sub,depth+1,budget);
+}
+static NSArray<UIWindow *> *lemWindows(void){
+    NSMutableArray<UIWindow *> *out=[NSMutableArray new];
+    for(UIScene *s in UIApplication.sharedApplication.connectedScenes)
+      if([s isKindOfClass:UIWindowScene.class]&&s.activationState==UISceneActivationStateForegroundActive)
+        for(UIWindow *w in ((UIWindowScene *)s).windows)if(!w.hidden&&w.alpha>.01&&w.windowLevel==UIWindowLevelNormal)[out addObject:w];
+    return out;
+}
+static void instantRefresh(void){
+    if(![MSGPPrefs.shared boolForKey:LEMHideInstantKey]){
+        for(UIView *v in instantHidden.allObjects)instantRestore(v);
+        [instantHidden removeAllObjects];return;
+    }
+    for(UIWindow *w in lemWindows()){NSUInteger budget=3000;instantScan(w,0,&budget);}
+}
+void LEMInstantRefreshFromInbox(UIView *wordmark){
+    if(!NSThread.isMainThread||!wordmark.window||![MSGPPrefs.shared boolForKey:LEMHideInstantKey])return;
+    static NSTimeInterval last=0;NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+    if(now-last<.65)return;last=now;
+    NSUInteger budget=3000;instantScan(wordmark.window,0,&budget);
+}
+static void pickStop(void){
+    pickArmed=NO;pickGeneration++;
+    for(UITapGestureRecognizer *g in [pickGestures copy])[g.view removeGestureRecognizer:g];
+    [pickGestures removeAllObjects];
+}
+@interface LEMUIPickTarget : NSObject
+- (void)pick:(UITapGestureRecognizer *)g;
+@end
+@implementation LEMUIPickTarget
+- (void)pick:(UITapGestureRecognizer *)g{
+    if(!pickArmed||g.state!=UIGestureRecognizerStateRecognized)return;
+    UIWindow *w=(UIWindow *)g.view;if(![w isKindOfClass:UIWindow.class]){pickStop();return;}
+    CGPoint pt=[g locationInView:w];
+    UIView *hit=[w hitTest:pt withEvent:nil];
+    NSMutableArray<NSString *> *lines=[NSMutableArray new];
+    [lines addObject:[NSString stringWithFormat:@"Tap %.0f,%.0f | window %.0fx%.0f",pt.x,pt.y,w.bounds.size.width,w.bounds.size.height]];
+    NSUInteger i=0;for(UIView *v=hit;v&&i<12;v=v.superview,i++){
+        CGRect f=[v convertRect:v.bounds toView:w];
+        [lines addObject:[NSString stringWithFormat:@"%lu %@ | %.0f,%.0f %.0fx%.0f | hidden %d alpha %.2f | interaction %d | subviews %lu",(unsigned long)i,NSStringFromClass(v.class),f.origin.x,f.origin.y,f.size.width,f.size.height,v.hidden,v.alpha,v.userInteractionEnabled,(unsigned long)v.subviews.count]];
+    }
+    if(!hit)[lines addObject:@"No hit view"];
+    lastUIPick=[lines componentsJoinedByString:@"\n"];
+    pickStop();
+    UIView *outline=[[UIView alloc]initWithFrame:hit?[hit convertRect:hit.bounds toView:w]:CGRectZero];
+    outline.userInteractionEnabled=NO;outline.accessibilityElementsHidden=YES;outline.layer.borderWidth=2;outline.layer.borderColor=UIColor.systemPinkColor.CGColor;
+    [w addSubview:outline];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.8*NSEC_PER_SEC)),dispatch_get_main_queue(),^{[outline removeFromSuperview];});
+}
+@end
+void LEMArmUIPick(void){
+    if(!NSThread.isMainThread)return;
+    pickStop();pickArmed=YES;NSUInteger generation=pickGeneration;
+    static LEMUIPickTarget *target; if(!target)target=[LEMUIPickTarget new];
+    if(!pickGestures)pickGestures=[NSMutableArray new];
+    for(UIWindow *w in lemWindows()){
+        UITapGestureRecognizer *g=[[UITapGestureRecognizer alloc]initWithTarget:target action:@selector(pick:)];
+        g.cancelsTouchesInView=YES;g.delaysTouchesBegan=YES;[w addGestureRecognizer:g];[pickGestures addObject:g];
+    }
+    if(!pickGestures.count){pickStop();return;}
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,30*NSEC_PER_SEC),dispatch_get_main_queue(),^{if(pickArmed&&generation==pickGeneration)pickStop();});
+}
+void LEMClearUIPick(void){pickStop();lastUIPick=nil;}
+NSString *LEMUIPickReport(void){
+    return [NSString stringWithFormat:@"Ẩn Ảnh tức thì: %@ | active %lu | classes %@\nChạm UI: %@\n%@",[MSGPPrefs.shared boolForKey:LEMHideInstantKey]?@"ON":@"OFF",(unsigned long)instantHidden.count,[[instantSeen array] componentsJoinedByString:@", "]?:@"",pickArmed?@"armed":@"idle",lastUIPick?:@"Chưa có mẫu chạm"];
+}
+__attribute__((constructor)) static void LEMInspectorBoot(void){
+    dispatch_async(dispatch_get_main_queue(),^{
+        instantHidden=[NSHashTable weakObjectsHashTable];instantSeen=[NSMutableOrderedSet new];
+        [NSNotificationCenter.defaultCenter addObserverForName:MSGPSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){instantRefresh();}];
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){instantRefresh();}];
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){pickStop();}];
+    });
+}
