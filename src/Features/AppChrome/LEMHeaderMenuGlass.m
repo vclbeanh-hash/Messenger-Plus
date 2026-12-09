@@ -4,6 +4,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <stdlib.h>
+#import <math.h>
 #import "MSGPPrefs.h"
 #import "MSGPlus.h"
 
@@ -182,7 +183,7 @@ static NSHashTable<UIView *> *instantHidden;
 static NSMutableOrderedSet<NSString *> *instantSeen;
 static NSString *lastUIPick;
 static BOOL pickArmed;
-static NSMutableArray<UITapGestureRecognizer *> *pickGestures;
+static UIView *pickOverlay;
 static NSUInteger pickGeneration;
 static BOOL instantClass(UIView *v){
     NSString *n=NSStringFromClass(v.class);
@@ -249,44 +250,75 @@ void LEMInstantRefreshFromInbox(UIView *wordmark){
 }
 static void pickStop(void){
     pickArmed=NO;pickGeneration++;
-    for(UITapGestureRecognizer *g in [pickGestures copy])[g.view removeGestureRecognizer:g];
-    [pickGestures removeAllObjects];
+    [pickOverlay removeFromSuperview];pickOverlay=nil;
+}
+static void collectNearby(UIView *v,UIWindow *w,CGPoint pt,NSUInteger depth,NSUInteger *budget,NSMutableArray<NSDictionary *> *out){
+    if(!v||!*budget||depth>32||v.hidden||v.alpha<.01||v==pickOverlay)return;
+    (*budget)--;
+    CGRect f=[v convertRect:v.bounds toView:w];
+    if(!CGRectIsEmpty(f)&&CGRectContainsPoint(CGRectInset(f,-24,-24),pt)&&f.size.width>=6&&f.size.height>=6&&f.size.width<=w.bounds.size.width*.82&&f.size.height<=w.bounds.size.height*.62){
+        CGFloat dx=CGRectGetMidX(f)-pt.x,dy=CGRectGetMidY(f)-pt.y;
+        CGFloat score=(CGRectContainsPoint(f,pt)?0:1000)+hypot(dx,dy)+sqrt(f.size.width*f.size.height)*.15;
+        NSString *n=NSStringFromClass(v.class);
+        if(instantClass(v))score-=500;
+        [out addObject:@{@"score":@(score),@"line":[NSString stringWithFormat:@"%@ | %.0f,%.0f %.0fx%.0f | depth %lu | parent %@ | interaction %d",n,f.origin.x,f.origin.y,f.size.width,f.size.height,(unsigned long)depth,NSStringFromClass(v.superview.class),v.userInteractionEnabled]}];
+    }
+    if(v.clipsToBounds&&!CGRectContainsPoint(CGRectInset(f,-24,-24),pt))return;
+    for(UIView *child in v.subviews.reverseObjectEnumerator)collectNearby(child,w,pt,depth+1,budget,out);
 }
 @interface LEMUIPickTarget : NSObject
 - (void)pick:(UITapGestureRecognizer *)g;
+- (void)cancel:(id)sender;
 @end
 @implementation LEMUIPickTarget
+- (void)cancel:(id)sender{pickStop();}
 - (void)pick:(UITapGestureRecognizer *)g{
     if(!pickArmed||g.state!=UIGestureRecognizerStateRecognized)return;
-    UIWindow *w=(UIWindow *)g.view;if(![w isKindOfClass:UIWindow.class]){pickStop();return;}
+    UIWindow *w=g.view.window;if(!w){pickStop();return;}
     CGPoint pt=[g locationInView:w];
+    pickStop();
     UIView *hit=[w hitTest:pt withEvent:nil];
     NSMutableArray<NSString *> *lines=[NSMutableArray new];
-    [lines addObject:[NSString stringWithFormat:@"Tap %.0f,%.0f | window %.0fx%.0f",pt.x,pt.y,w.bounds.size.width,w.bounds.size.height]];
+    [lines addObject:[NSString stringWithFormat:@"Tap %.0f,%.0f | window %@ %.0fx%.0f",pt.x,pt.y,NSStringFromClass(w.class),w.bounds.size.width,w.bounds.size.height]];
     NSUInteger i=0;for(UIView *v=hit;v&&i<12;v=v.superview,i++){
         CGRect f=[v convertRect:v.bounds toView:w];
-        [lines addObject:[NSString stringWithFormat:@"%lu %@ | %.0f,%.0f %.0fx%.0f | hidden %d alpha %.2f | interaction %d | subviews %lu",(unsigned long)i,NSStringFromClass(v.class),f.origin.x,f.origin.y,f.size.width,f.size.height,v.hidden,v.alpha,v.userInteractionEnabled,(unsigned long)v.subviews.count]];
+        [lines addObject:[NSString stringWithFormat:@"%lu %@ | %.0f,%.0f %.0fx%.0f | interaction %d",(unsigned long)i,NSStringFromClass(v.class),f.origin.x,f.origin.y,f.size.width,f.size.height,v.userInteractionEnabled]];
     }
-    if(!hit)[lines addObject:@"No hit view"];
+    NSMutableArray<NSDictionary *> *near=[NSMutableArray new];
+    for(UIWindow *other in lemWindows()){
+        CGPoint local=[other convertPoint:pt fromWindow:w];NSUInteger budget=6000;
+        collectNearby(other,other,local,0,&budget,near);
+    }
+    [near sortUsingComparator:^NSComparisonResult(NSDictionary *a,NSDictionary *b){return [a[@"score"] compare:b[@"score"]];}];
+    [lines addObject:@"Nearby views:"];
+    NSMutableSet<NSString *> *unique=[NSMutableSet new];
+    for(NSDictionary *entry in near){
+        NSString *line=entry[@"line"];if([unique containsObject:line])continue;
+        [unique addObject:line];[lines addObject:line];if(unique.count>=24)break;
+    }
     lastUIPick=[lines componentsJoinedByString:@"\n"];
-    pickStop();
-    UIView *outline=[[UIView alloc]initWithFrame:hit?[hit convertRect:hit.bounds toView:w]:CGRectZero];
-    outline.userInteractionEnabled=NO;outline.accessibilityElementsHidden=YES;outline.layer.borderWidth=2;outline.layer.borderColor=UIColor.systemPinkColor.CGColor;
-    [w addSubview:outline];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.8*NSEC_PER_SEC)),dispatch_get_main_queue(),^{[outline removeFromSuperview];});
+    UILabel *hint=[[UILabel alloc]initWithFrame:CGRectMake(16,MAX(w.safeAreaInsets.top+8,36),w.bounds.size.width-32,38)];
+    hint.text=@"Đã nhận diện • mở LEM Mod để sao chép";hint.font=[UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];hint.textAlignment=NSTextAlignmentCenter;hint.backgroundColor=[UIColor.blackColor colorWithAlphaComponent:.85];hint.textColor=UIColor.whiteColor;hint.layer.cornerRadius=12;hint.clipsToBounds=YES;hint.userInteractionEnabled=NO;[w addSubview:hint];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(1.3*NSEC_PER_SEC)),dispatch_get_main_queue(),^{[hint removeFromSuperview];});
 }
 @end
 void LEMArmUIPick(void){
     if(!NSThread.isMainThread)return;
-    pickStop();pickArmed=YES;NSUInteger generation=pickGeneration;
-    static LEMUIPickTarget *target; if(!target)target=[LEMUIPickTarget new];
-    if(!pickGestures)pickGestures=[NSMutableArray new];
-    for(UIWindow *w in lemWindows()){
-        UITapGestureRecognizer *g=[[UITapGestureRecognizer alloc]initWithTarget:target action:@selector(pick:)];
-        g.cancelsTouchesInView=YES;g.delaysTouchesBegan=YES;[w addGestureRecognizer:g];[pickGestures addObject:g];
-    }
-    if(!pickGestures.count){pickStop();return;}
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,30*NSEC_PER_SEC),dispatch_get_main_queue(),^{if(pickArmed&&generation==pickGeneration)pickStop();});
+    pickStop();NSUInteger generation=pickGeneration;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.8*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+        if(generation!=pickGeneration)return;
+        UIWindow *w=nil;for(UIWindow *candidate in lemWindows()){if(!w)w=candidate;if(candidate.isKeyWindow){w=candidate;break;}}
+        if(!w)return;
+        static LEMUIPickTarget *target;if(!target)target=[LEMUIPickTarget new];
+        UIView *overlay=[[UIView alloc]initWithFrame:w.bounds];overlay.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;overlay.backgroundColor=UIColor.clearColor;
+        UIView *canvas=[[UIView alloc]initWithFrame:overlay.bounds];canvas.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;canvas.backgroundColor=[UIColor colorWithWhite:0 alpha:.035];[overlay addSubview:canvas];
+        UITapGestureRecognizer *g=[[UITapGestureRecognizer alloc]initWithTarget:target action:@selector(pick:)];[canvas addGestureRecognizer:g];
+        CGFloat y=MAX(w.safeAreaInsets.top+8,36);
+        UILabel *label=[[UILabel alloc]initWithFrame:CGRectMake(12,y,w.bounds.size.width-100,44)];label.autoresizingMask=UIViewAutoresizingFlexibleWidth;label.text=@"Chạm vào nút cần nhận diện";label.textAlignment=NSTextAlignmentCenter;label.font=[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];label.textColor=UIColor.whiteColor;label.backgroundColor=[UIColor.blackColor colorWithAlphaComponent:.85];label.layer.cornerRadius=12;label.clipsToBounds=YES;[overlay addSubview:label];
+        UIButton *cancel=[UIButton buttonWithType:UIButtonTypeSystem];cancel.frame=CGRectMake(w.bounds.size.width-80,y,68,44);cancel.autoresizingMask=UIViewAutoresizingFlexibleLeftMargin;[cancel setTitle:@"Hủy" forState:UIControlStateNormal];[cancel setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];cancel.backgroundColor=[UIColor.systemRedColor colorWithAlphaComponent:.9];cancel.layer.cornerRadius=12;[cancel addTarget:target action:@selector(cancel:) forControlEvents:UIControlEventTouchUpInside];[overlay addSubview:cancel];
+        pickOverlay=overlay;pickArmed=YES;[w addSubview:overlay];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,20*NSEC_PER_SEC),dispatch_get_main_queue(),^{if(pickArmed&&generation==pickGeneration)pickStop();});
+    });
 }
 void LEMClearUIPick(void){pickStop();lastUIPick=nil;}
 NSString *LEMUIPickReport(void){
