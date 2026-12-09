@@ -99,6 +99,10 @@ MSGP_INCLUDE_DIRS = \
 MessengerPlus_CFLAGS  = -fobjc-arc -Wno-deprecated-declarations \
 	-DMSGP_VERSION='@"$(MSGP_VERSION)"' \
 	$(addprefix -I,$(MSGP_INCLUDE_DIRS))
+# Voice DSP libraries built for arm64 by scripts/build-voice-deps.sh.
+MessengerPlus_FILES += src/Features/Media/LEMVoicePro.m
+MessengerPlus_CFLAGS += -I$(CURDIR)/.voice-deps/include
+MessengerPlus_LDFLAGS += $(CURDIR)/.voice-deps/lib/libopus.a $(CURDIR)/.voice-deps/lib/liblemworld.a -lc++
 MessengerPlus_FRAMEWORKS = UIKit Foundation Photos PhotosUI QuartzCore CoreImage CoreGraphics CoreText AVFoundation CoreMedia Security WebKit UserNotifications LocalAuthentication
 
 include $(THEOS_MAKE_PATH)/tweak.mk
