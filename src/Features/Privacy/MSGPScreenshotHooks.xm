@@ -32,6 +32,37 @@ static inline BOOL MSGPCaptureReactionSuppressed(void) {
 
 %end // MSGPScreenshotChat
 
+#pragma mark - Block-based screenshot observers
+
+// The in-thread "You took a screenshot" notice is sent from a block the
+// thread-view intent provider registers for UIApplicationUserDidTakeScreenshot,
+// not from -_handleUserDidTakeScreenshot: above, so the per-controller hooks
+// never see it. Wrap any block registered for that one notification: the
+// wrapper drops it while the toggle is on, read live at fire time, which
+// covers every block-based screenshot observer at a single point.
+
+%group MSGPScreenshotNotification
+
+%hook NSNotificationCenter
+
+- (id)addObserverForName:(NSNotificationName)name
+                  object:(id)object
+                   queue:(NSOperationQueue *)queue
+              usingBlock:(void (^)(NSNotification *note))block {
+    if (![name isEqualToString:UIApplicationUserDidTakeScreenshotNotification]) {
+        return %orig;
+    }
+    void (^guarded)(NSNotification *) = ^(NSNotification *note) {
+        if (MSGPEnabled(MSGPKeyNoScreenshotDetection)) return;
+        if (block) block(note);
+    };
+    return %orig(name, object, queue, guarded);
+}
+
+%end
+
+%end // MSGPScreenshotNotification
+
 #pragma mark - View-once and media viewer
 
 %group MSGPScreenshotEphemeral
@@ -91,6 +122,8 @@ void MSGPInitScreenshotHooks(void) {
     if (list && [list instancesRespondToSelector:@selector(_handleUserDidTakeScreenshot:)]) {
         MSGP_ONCE(gScreenshotChat) { %init(MSGPScreenshotChat); }
     }
+    // NSNotificationCenter is an Apple class, always present: no host gate.
+    MSGP_ONCE(gScreenshotNotification) { %init(MSGPScreenshotNotification); }
     if (ephemeral && [ephemeral instancesRespondToSelector:@selector(_didCaptureContent)]) {
         MSGP_ONCE(gScreenshotEphemeral) { %init(MSGPScreenshotEphemeral); }
     }

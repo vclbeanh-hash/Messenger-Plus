@@ -28,16 +28,24 @@ MessengerPlus_FILES = \
 	src/UI/Sheet/MSGPSheetPresenter.m \
 	src/UI/Sheet/MSGPSheetController.m \
 	src/UI/Sheet/MSGPDetentPresentationController.m \
+	src/Settings/MSGPSearchBar.m \
 	src/Settings/MSGPSettingsController.m \
 	src/Features/AppChrome/MSGPChromeHooks.xm \
+	src/Features/AppChrome/LEMChatGlass.m \
+	src/Features/AppChrome/LEMHeaderMenuGlass.m \
+	src/Features/AppChrome/LEMWallpaper.m \
 	src/Features/AppIcons/MSGPAppIconController.m \
 	src/Features/AppIcons/MSGPAppIconHooks.xm \
 	src/Features/Cache/MSGPCacheCleaner.m \
 	src/Features/Language/MSGPLanguageController.m \
 	src/Features/Links/MSGPLinkHooks.xm \
 	src/Features/Media/MSGPMediaHooks.xm \
-	src/Features/MessengerPlus/MSGPPlusHooks.xm \
+	src/Features/FacebookPlus/MSGPFacebookPlusHooks.xm \
+	src/Features/Notifications/MSGPNotificationDedup.m \
+	src/Features/Notifications/MSGPNotificationHooks.xm \
 	src/Features/Onboarding/MSGPWelcomeController.m \
+	src/Features/Confirmation/MSGPConfirmHooks.xm \
+	src/Features/Privacy/MSGPReadReceiptHooks.xm \
 	src/Features/Privacy/MSGPScreenshotHooks.xm \
 	src/Features/Stories/MSGPStoryHooks.xm \
 	src/Features/TabBar/MSGPTabBarHooks.xm \
@@ -70,10 +78,12 @@ MSGP_INCLUDE_DIRS = \
 	src/Features/AppChrome \
 	src/Features/AppIcons \
 	src/Features/Cache \
+	src/Features/Confirmation \
 	src/Features/Language \
 	src/Features/Links \
 	src/Features/Media \
-	src/Features/MessengerPlus \
+	src/Features/FacebookPlus \
+	src/Features/Notifications \
 	src/Features/Onboarding \
 	src/Features/Privacy \
 	src/Features/Stories \
@@ -85,7 +95,7 @@ MSGP_INCLUDE_DIRS = \
 MessengerPlus_CFLAGS  = -fobjc-arc -Wno-deprecated-declarations \
 	-DMSGP_VERSION='@"$(MSGP_VERSION)"' \
 	$(addprefix -I,$(MSGP_INCLUDE_DIRS))
-MessengerPlus_FRAMEWORKS = UIKit Foundation Photos PhotosUI QuartzCore CoreGraphics CoreText AVFoundation CoreMedia Security WebKit
+MessengerPlus_FRAMEWORKS = UIKit Foundation Photos PhotosUI QuartzCore CoreImage CoreGraphics CoreText AVFoundation CoreMedia Security WebKit UserNotifications
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 

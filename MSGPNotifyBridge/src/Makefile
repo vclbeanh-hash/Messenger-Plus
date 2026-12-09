@@ -26,17 +26,33 @@ LIBRARY_NAME = MSGPNotifyBridge
 # resolve the container and the access group with the same code.
 MSGPNotifyBridge_FILES = \
 	MSGPNotifyBridge.mm \
+	../../src/Features/Notifications/MSGPNotificationDedup.m \
 	../../src/PluginsInject/Paths.mm \
 	../../src/PluginsInject/PluginsInject.mm \
 	../../src/PluginsInject/SecRebinds.xm \
 	../../src/Core/fishhook/fishhook.c
 
+# A diagnostic build also compiles the tweak's own trace backend, so the
+# extension writes into the same file in the shared App-Group container that
+# Settings -> Logs reads. Foundation-only, and the only way to see what this
+# process did without a Mac attached over USB.
+ifeq ($(MSGP_DIAG),1)
+MSGPNotifyBridge_FILES += ../../src/Core/MSGPTrace.m
+endif
+
 MSGPNotifyBridge_CFLAGS = -fobjc-arc -Wno-deprecated-declarations \
-	-I../../src/PluginsInject -DMSGP_NOTIFY_BRIDGE=1
+	-I../../src/PluginsInject -I../../src/Features/Notifications -DMSGP_NOTIFY_BRIDGE=1
+
+# Diagnostic build (build.py --debug sets MSGP_DIAG=1): trace the notification
+# request and the content Messenger finally hands back. See the root Makefile.
+ifeq ($(MSGP_DIAG),1)
+MSGPNotifyBridge_CFLAGS += -DMSGP_DIAG=1 -I../../src/Core
+endif
 
 # No UIKit and no Cydia Substrate. MobileCoreServices is only here to make
-# sure LSBundleProxy is loaded inside an extension.
-MSGPNotifyBridge_FRAMEWORKS = Foundation Security MobileCoreServices
+# sure LSBundleProxy is loaded inside an extension; UserNotifications is what
+# the extension is built on, so it costs nothing.
+MSGPNotifyBridge_FRAMEWORKS = Foundation Security MobileCoreServices UserNotifications
 
 MSGPNotifyBridge_INSTALL_PATH = /Applications/Messenger.app/PlugIns/MessengerNotificationServiceExtension.appex
 

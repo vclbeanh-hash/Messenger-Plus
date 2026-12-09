@@ -5,6 +5,36 @@
 
 #import "Header.h"
 
+// The process's OWN code-signing entitlements, read from the running binary.
+// LSBundleProxy (a LaunchServices lookup) comes back empty in a push-woken
+// notification extension, so the extension could not find the signer app group
+// the main app resolved; the signature always carries it. SecTask is declared
+// here because iOS ships the Security framework but not SecTask.h.
+extern "C" {
+	typedef struct __SecTask *MSGPSecTaskRef;
+	MSGPSecTaskRef SecTaskCreateFromSelf(CFAllocatorRef allocator);
+	CFTypeRef SecTaskCopyValueForEntitlement(MSGPSecTaskRef task, CFStringRef entitlement,
+	                                         CFErrorRef *error);
+}
+
+static NSDictionary *msgpProcessEntitlements(void);
+
+static NSDictionary *msgpSelfEntitlements(void) {
+	MSGPSecTaskRef task = SecTaskCreateFromSelf(NULL);
+	if (!task) {
+		return nil;
+	}
+	NSMutableDictionary *entitlements = [NSMutableDictionary dictionary];
+	for (NSString *key in @[@"com.apple.security.application-groups", @"keychain-access-groups"]) {
+		CFTypeRef value = SecTaskCopyValueForEntitlement(task, (__bridge CFStringRef)key, NULL);
+		if (value) {
+			entitlements[key] = (__bridge_transfer id)value;
+		}
+	}
+	CFRelease(task);
+	return entitlements.count ? entitlements : nil;
+}
+
 // A Meta-owned app group can never belong to a third-party signer, so one in
 // the live entitlements means the original entitlements are intact.
 static BOOL msgpIsMetaOwnedAppGroup(NSString *group) {
@@ -91,12 +121,8 @@ BOOL prepareDefaultsContainer(NSURL *container) {
 	return createDirectoryIfNotExists(preferences.path);
 }
 
-// Resolved on demand and cached only on success. A dispatch_once would cache a
-// failure just as permanently: LSBundleProxy is not always usable at the first
-// call in a push-woken extension, and one lost race then sends every later
-// call to the extension's private Documents directory, which the app does not
-// share, so the group defaults read empty and the extension decides the user
-// is logged out.
+// Resolved on demand and cached only on success: a dispatch_once would pin an
+// early failure, sending every later call to the private Documents fallback.
 NSURL *getAppGroupPathIfExists() {
 	static NSURL *cachedAppGroupPath = nil;
 	static NSObject *resolutionLock = nil;
@@ -110,13 +136,8 @@ NSURL *getAppGroupPathIfExists() {
 			return cachedAppGroupPath;
 		}
 
-		LSBundleProxy *bundleProxy = [objc_getClass("LSBundleProxy") bundleProxyForCurrentProcess];
-		if (!bundleProxy) {
-			PILog(@"failed to retrieve LSBundleProxy for the current process");
-			return nil;
-		}
-
-		NSDictionary *entitlements = bundleProxy.entitlements;
+		// Falls back to the signature, so the list is available in the extension.
+		NSDictionary *entitlements = msgpProcessEntitlements();
 		if (![entitlements isKindOfClass:[NSDictionary class]]) {
 			PILog(@"failed to retrieve entitlements");
 			return nil;
@@ -155,14 +176,24 @@ NSURL *getAppGroupPathIfExists() {
 			return [a compare:b options:NSLiteralSearch];
 		}];
 
-		NSDictionary *appGroupsPaths = bundleProxy.groupContainerURLs;
-		if (![appGroupsPaths isKindOfClass:[NSDictionary class]]) {
-			PILog(@"failed to retrieve group container URLs");
-			return nil;
-		}
+		// groupContainerURLs worked in the main app but is empty in the extension.
+		// The native -containerURLForSecurityApplicationGroupIdentifier: is the
+		// fallback: it resolves a container the process genuinely holds, and our
+		// redirect leaves a held group alone (msgpShouldLeaveAppGroupAlone), so
+		// the call returns the real OS container instead of recursing. Without it
+		// the extension missed the signer container the main app uses, sending its
+		// session read, dedup and trace to a private directory - the duplicate.
+		LSBundleProxy *bundleProxy = [objc_getClass("LSBundleProxy") bundleProxyForCurrentProcess];
+		NSDictionary *appGroupsPaths =
+		    [bundleProxy.groupContainerURLs isKindOfClass:[NSDictionary class]]
+		        ? bundleProxy.groupContainerURLs : nil;
 
 		for (NSString *appGroupName in candidates) {
 			NSURL *ourAppGroupURL = appGroupsPaths[appGroupName];
+			if (!ourAppGroupURL) {
+				ourAppGroupURL = [NSFileManager.defaultManager
+				    containerURLForSecurityApplicationGroupIdentifier:appGroupName];
+			}
 			if (!ourAppGroupURL) {
 				PILog(@"no path found for app group '%@' - trying the next", appGroupName);
 				continue;
@@ -213,6 +244,10 @@ static NSDictionary *msgpProcessEntitlements(void) {
 		NSDictionary *entitlements = proxy.entitlements;
 		if ([entitlements isKindOfClass:[NSDictionary class]] && entitlements.count > 0) {
 			cached = entitlements;
+		} else {
+			// LSBundleProxy answered nothing (a notification extension): read our
+			// own signature instead.
+			cached = msgpSelfEntitlements();
 		}
 		return cached;
 	}
@@ -315,4 +350,19 @@ BOOL msgpProcessHasOriginalEntitlements(void) {
 // The one call the redirects ask: leave this group's container alone?
 BOOL msgpShouldLeaveAppGroupAlone(NSString *group) {
 	return msgpProcessHasOriginalEntitlements() || msgpProcessHoldsAppGroup(group);
+}
+
+// Whether this process's signature carries the entitlement at all.
+BOOL msgpProcessHasEntitlement(NSString *key) {
+	MSGPSecTaskRef task = SecTaskCreateFromSelf(NULL);
+	if (!task) {
+		return NO;
+	}
+	CFTypeRef value = SecTaskCopyValueForEntitlement(task, (__bridge CFStringRef)key, NULL);
+	CFRelease(task);
+	BOOL held = value && !CFEqual(value, kCFBooleanFalse);
+	if (value) {
+		CFRelease(value);
+	}
+	return held;
 }

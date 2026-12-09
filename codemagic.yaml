@@ -1,0 +1,43 @@
+workflows:
+  lem-rootless:
+    name: LEM Mod 1.0.2 - Rootless DEB
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      xcode: latest
+    scripts:
+      - name: Prepare repository
+        script: |
+          set -euo pipefail
+          git submodule update --init --recursive
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+      - name: Install Theos and package tools
+        script: |
+          set -euo pipefail
+          for package in ldid dpkg xz; do
+            if ! brew list --versions "$package" >/dev/null 2>&1; then
+              brew install "$package"
+            fi
+          done
+          git clone --quiet --recursive https://github.com/theos/theos.git "$HOME/theos"
+      - name: Compile LEM Mod
+        script: |
+          set -euo pipefail
+          export THEOS="$HOME/theos"
+          python3 build.py --rootless --no-ipa 2>&1 | tee lem-build.log
+      - name: Validate rootless artifact
+        script: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(packages/*-rootless.deb)
+          test "${#packages[@]}" -gt 0
+          for package in "${packages[@]}"; do
+            dpkg-deb --info "$package"
+            dpkg-deb --contents "$package" > lem-package-contents.txt
+            shasum -a 256 "$package"
+          done
+    artifacts:
+      - packages/*-rootless.deb
+      - lem-build.log
+      - lem-package-contents.txt

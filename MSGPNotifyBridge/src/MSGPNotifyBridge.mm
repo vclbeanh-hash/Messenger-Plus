@@ -5,8 +5,9 @@
 // out of the Msys store in its App Group and rewrites the notification. A
 // re-signed extension holds neither that group nor the keychain group, finds no
 // session, and iOS shows the stub - so the main app's redirects are applied
-// here too. Plain method exchange, and only three frameworks: an extension runs
-// under a hard ~24 MB limit, and getting killed makes notifications worse.
+// here too. Plain method exchange, and only the frameworks the extension already
+// loads: it runs under a hard ~24 MB limit, and getting killed makes
+// notifications worse.
 //
 // These two redirects match src/PluginsInject/SideloadFix.xm line for line.
 // CHANGE ONE, CHANGE THE OTHER, or each process writes where the other never
@@ -14,8 +15,14 @@
 
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
+#import <unistd.h>
 
 #import "Header.h"
+#import "MSGPNotificationDedup.h"
+
+#if MSGP_DIAG
+#import "MSGPTrace.h"
+#endif
 
 @interface NSFileManager (MSGPNotifyBridge)
 - (NSURL *)msgp_containerURLForSecurityApplicationGroupIdentifier:(NSString *)groupIdentifier;
@@ -79,6 +86,109 @@
 
 @end
 
+#pragma mark - Shared-container warm-up (the duplicate-notification fix)
+
+// Messenger's notification dedup keeps a file-backed circular buffer of the
+// message ids it has already shown (METADeduplicatedCircularBufferUInt64, on
+// NotificationDedupQueue) in the shared App-Group container; the extension and
+// the main app only suppress each other's duplicates when both use the SAME
+// container. A push-woken extension can ask LSBundleProxy before it answers, so
+// getAppGroupPathIfExists() returns nil for that call and the redirect above
+// falls back to this process's PRIVATE Documents directory. The dedup queue can
+// hit that window first, pin its buffer there, and then miss the main app's
+// markers, so the message shows twice (expanded push plus generic stub).
+// Resolving once here, before that queue runs, caches the real shared container
+// for the life of the process.
+static void msgpWarmSharedContainer(void) {
+	for (int attempt = 0; attempt < 20; attempt++) {
+		if (getAppGroupPathIfExists()) {
+			return;
+		}
+		usleep(25 * 1000);  // 25 ms; ~500 ms total before giving up and letting Messenger retry
+	}
+}
+
+#pragma mark - Duplicate-notification fix, extension half
+
+// The extension posts a message's real text as a local notification and hands
+// the push back emptied, trusting the filtering entitlement to hide it. This
+// signature has no such entitlement: see MSGPNotificationDedup.h.
+@interface UNUserNotificationCenter (MSGPNotifyBridge)
+- (void)msgp_addNotificationRequest:(UNNotificationRequest *)request
+              withCompletionHandler:(void (^)(NSError *))completionHandler;
+@end
+
+@implementation UNUserNotificationCenter (MSGPNotifyBridge)
+
+// After the exchange this selector IS the original implementation.
+- (void)msgp_addNotificationRequest:(UNNotificationRequest *)request
+              withCompletionHandler:(void (^)(NSError *))completionHandler {
+	[self msgp_addNotificationRequest:request withCompletionHandler:completionHandler];
+	MSGPNotificationCollapse(self, request.content, request.identifier, nil);
+}
+
+@end
+
+// Donor for the extension's principal class (FBNotificationService, read from
+// Info.plist at install): plain objc swizzling, to match the rest of this dylib.
+@interface MSGPBridgeNotificationService : NSObject
+- (void)msgp_didReceiveNotificationRequest:(UNNotificationRequest *)request
+                        withContentHandler:(void (^)(UNNotificationContent *))contentHandler;
+- (void)msgp_serviceExtensionTimeWillExpire;
+@end
+
+@implementation MSGPBridgeNotificationService
+
+// After the swap this selector IS Messenger's original implementation.
+- (void)msgp_didReceiveNotificationRequest:(UNNotificationRequest *)request
+                        withContentHandler:(void (^)(UNNotificationContent *))contentHandler {
+	UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+	NSString *identifier = request.identifier;
+#if MSGP_DIAG
+	NSString *incomingTitle = request.content.title ?: @"";
+	NSString *incomingBody = request.content.body ?: @"";
+	MSGPDiag(@"notify", @"NSE RAN id=%@ thread=%@ title='%@' body='%@' keys=%@", identifier,
+	         request.content.threadIdentifier, incomingTitle, incomingBody,
+	         [request.content.userInfo.allKeys componentsJoinedByString:@","]);
+	NSDate *start = NSDate.date;
+#endif
+	[self msgp_didReceiveNotificationRequest:request withContentHandler:^(UNNotificationContent *finalContent) {
+#if MSGP_DIAG
+		MSGPDiag(@"notify", @"NSE RESULT id=%@ after %.2fs: title='%@' body='%@'", identifier,
+		         -start.timeIntervalSinceNow, finalContent.title, finalContent.body);
+#endif
+		// Emptied content is Messenger asking iOS to hide this push, which only
+		// the filtering entitlement can honour: iOS shows the push's own text
+		// instead. Hand back a silent copy of that text, then take it down.
+		BOOL filtered = !finalContent.title.length && !finalContent.subtitle.length && !finalContent.body.length;
+		if (!filtered) {
+			contentHandler(finalContent);
+			return;
+		}
+		UNMutableNotificationContent *quiet = [request.content mutableCopy];
+		quiet.sound = nil;
+		quiet.interruptionLevel = UNNotificationInterruptionLevelPassive;
+		contentHandler(quiet);
+		// Delivery is asynchronous, so retry: the first attempt keeps the flash
+		// short, the later ones catch a slow delivery.
+		for (NSNumber *delay in @[ @0.1, @0.3, @1.0, @3.0 ]) {
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+			               dispatch_get_main_queue(), ^{
+				[center removeDeliveredNotificationsWithIdentifiers:@[ identifier ]];
+			});
+		}
+	}];
+}
+
+- (void)msgp_serviceExtensionTimeWillExpire {
+#if MSGP_DIAG
+	MSGPDiag(@"notify", @"NSE TIME EXPIRED - iOS delivers whatever Messenger hands back now");
+#endif
+	[self msgp_serviceExtensionTimeWillExpire];
+}
+
+@end
+
 static BOOL msgpExchange(Class cls, SEL original, SEL replacement) {
 	if (!cls) {
 		return NO;
@@ -112,6 +222,40 @@ __attribute__((constructor)) static void MSGPNotifyBridgeInit() {
 			msgpExchange([NSUserDefaults class],
 			             @selector(_initWithSuiteName:container:),
 			             @selector(initMSGPWithSuiteName:container:));
+
+		// Resolve the shared container once, up front, so Messenger's dedup
+		// queue never pins its "already shown" buffer to this process's private
+		// Documents fallback. See msgpWarmSharedContainer.
+		msgpWarmSharedContainer();
+
+		msgpExchange([UNUserNotificationCenter class],
+		             @selector(addNotificationRequest:withCompletionHandler:),
+		             @selector(msgp_addNotificationRequest:withCompletionHandler:));
+
+		NSDictionary *extension = NSBundle.mainBundle.infoDictionary[@"NSExtension"];
+		NSString *principal = [extension isKindOfClass:NSDictionary.class]
+		                          ? extension[@"NSExtensionPrincipalClass"]
+		                          : nil;
+		Class service = principal.length ? NSClassFromString(principal) : Nil;
+		if (!service) service = objc_getClass("FBNotificationService");
+		if (service) {
+			SEL replacements[2] = {
+				@selector(msgp_didReceiveNotificationRequest:withContentHandler:),
+				@selector(msgp_serviceExtensionTimeWillExpire),
+			};
+			SEL originals[2] = {
+				@selector(didReceiveNotificationRequest:withContentHandler:),
+				@selector(serviceExtensionTimeWillExpire),
+			};
+			for (size_t i = 0; i < 2; i++) {
+				Method donor = class_getInstanceMethod([MSGPBridgeNotificationService class],
+				                                       replacements[i]);
+				if (!donor) continue;
+				class_addMethod(service, replacements[i], method_getImplementation(donor),
+				                method_getTypeEncoding(donor));
+				msgpExchange(service, originals[i], replacements[i]);
+			}
+		}
 
 		PILog(@"notify bridge loaded into %@ (container=%d, suite=%d)",
 		      NSBundle.mainBundle.bundleIdentifier, container, suite);

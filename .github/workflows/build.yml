@@ -18,7 +18,7 @@ on:
       - ".github/ISSUE_TEMPLATE/**"
       - ".github/PULL_REQUEST_TEMPLATE.md"
   push:
-    branches: [main]
+    branches: [main, lem-glass-v102]
     paths-ignore:
       - "**.md"
       - "LICENSE"
@@ -35,12 +35,12 @@ jobs:
     name: Build tweak (.deb)
     # macOS so Theos uses Xcode's toolchain and iOS SDK directly - far more
     # reliable than a Linux cross-compiler + downloaded SDK.
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     env:
       THEOS: ${{ github.workspace }}/theos
     steps:
       - name: Checkout (with submodules)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           submodules: recursive
 
@@ -51,10 +51,10 @@ jobs:
         run: git clone --quiet --recursive https://github.com/theos/theos.git "$THEOS"
 
       - name: Build
-        run: python3 build.py --no-ipa
+        run: python3 build.py --rootless --no-ipa
 
       - name: Upload built packages
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Messenger-Plus
           path: |

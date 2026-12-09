@@ -15,12 +15,19 @@
 // .agents/features/settings-ui.md has the shipped catalog row-for-row.
 
 #import "MSGPSettingsController.h"
+#import "MSGPSearchBar.h"
 #import "MSGPAppIconController.h"
 #import "MSGPCacheCleaner.h"
 #import "MSGPLanguageController.h"
 #import "MSGPUpdateChecker.h"
 #import "MSGPWelcomeController.h"
 #import "MSGPPrefs.h"
+#import "LEMWallpaper.h"
+extern NSString *LEMChatGlassReport(void);
+extern NSString *LEMHeaderMenuReport(void);
+extern void LEMArmUIPick(void);
+extern void LEMClearUIPick(void);
+extern NSString *LEMUIPickReport(void);
 #import "MSGPResources.h"
 #import "MSGPAlert.h"
 #import "MSGPSheet.h"
@@ -47,6 +54,7 @@ static NSString *const kRowDanger   = @"danger";
 static NSString *const kRowCategory = @"category"; // detail sections for a menu row
 static NSString *const kRowConfirm  = @"confirmOnEnable"; // {title,message,confirm} alert before a switch turns on
 static NSString *const kRowDisabled = @"disabled";   // shown muted, and not tappable
+static NSString *const kRowOwner    = @"owner";      // category a search result came from
 
 static NSString *const kTypeSwitch   = @"switch";
 static NSString *const kTypeAction   = @"action";
@@ -63,8 +71,18 @@ static NSString *const kActionLanguage   = @"language";
 static NSString *const kActionClearCache = @"clearCache";
 static NSString *const kActionCacheSchedule = @"cacheSchedule";
 static NSString *const kActionTabBarStyle   = @"tabBarStyle";
+static NSString *const kActionWordmark = @"lemWordmark";
+static NSString *const kActionLEMWallpaper = @"lemWallpaper";
+static NSString *const kActionLEMDiagnostics = @"lemDiagnostics";
+static NSString *const kActionLEMUIPick = @"lemUIPick";
+static NSString *const kActionLEMUIClear = @"lemUIClear";
+static NSString *const kLEMWordmarkText = @"lem.customWordmark";
+static NSString *const kLEMWordmarkColor = @"lem.customWordmarkColor";
+static NSString *const kActionWordmarkColor = @"lemWordmarkColor";
 static NSString *const kActionWelcome    = @"welcome";
 static NSString *const kActionCheckUpdate = @"checkUpdate";
+static NSString *const kActionLogExport  = @"logExport";
+static NSString *const kActionLogClear   = @"logClear";
 
 /// Associated-object key for a switch's confirm-on-enable payload.
 static const void *kMSGPSwitchConfirmKey = &kMSGPSwitchConfirmKey;
@@ -90,8 +108,19 @@ static const CGFloat kContentFloor = 12.0;
 static UIImage *MSGPSettingsIcon(NSString *name) {
     static NSSet *original;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ original = [NSSet setWithArray:@[@"logo"]]; });
+    dispatch_once(&once, ^{ original = [NSSet setWithArray:@[@"logo", @"telegram"]]; });
 
+    // The host app's own icon, as it stands on the home screen.
+    if ([name isEqualToString:@"messenger"]) {
+        NSArray *files = NSBundle.mainBundle.infoDictionary[@"CFBundleIcons"][@"CFBundlePrimaryIcon"][@"CFBundleIconFiles"];
+        UIImage *icon = [UIImage imageNamed:files.lastObject ?: @"AppIcon60x60"];
+        CGRect rect = CGRectMake(0, 0, 20, 20);
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:rect.size];
+        return [[renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+            [[UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:4.5] addClip];
+            [icon drawInRect:rect];
+        }] imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    }
     if ([original containsObject:name]) {
         UIImage *img = [UIImage imageNamed:name
                                   inBundle:NSBundle.msgp_resourceBundle
@@ -101,6 +130,18 @@ static UIImage *MSGPSettingsIcon(NSString *name) {
     UIImage *img = [UIImage msgp_imageNamed:name];
     if (!img) img = [UIImage msgp_symbolNamed:name size:20 weight:UIImageSymbolWeightRegular];
     return img;
+}
+
+/// Redrawn at a given point size: a bundle glyph carries its own, and a bar
+/// item shows an image whatever size it arrives at.
+static UIImage *MSGPScaledIcon(UIImage *image, CGFloat side) {
+    if (!image) return nil;
+    UIGraphicsImageRenderer *renderer =
+        [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side)];
+    UIImage *scaled = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        [image drawInRect:CGRectMake(0, 0, side, side)];
+    }];
+    return [scaled imageWithRenderingMode:image.renderingMode];
 }
 
 #pragma mark - Cell
@@ -265,6 +306,23 @@ static UIImage *MSGPSettingsIcon(NSString *name) {
 
 #pragma mark - Base table controller
 
+// Messenger swizzles -[UIBarButtonItem hidesSharedBackground] to answer YES for
+// every item, opting its own bars out of the iOS 26 glass platter. A subclass
+// method wins over the swizzled base one, so our bar items opt back in.
+@interface MSGPBarButtonItem : UIBarButtonItem
+/// YES drops the glass capsule iOS 26 puts behind a bar item.
+@property (nonatomic) BOOL msgpPlain;
+@end
+
+// -viewIsAppearing: is an iOS 17 selector the typecheck SDK predates.
+@interface UIViewController (MSGPViewIsAppearing)
+- (void)viewIsAppearing:(BOOL)animated;
+@end
+
+@implementation MSGPBarButtonItem
+- (BOOL)hidesSharedBackground { return self.msgpPlain; }
+@end
+
 @interface MSGPTableController : UITableViewController
 /// Rebuilt rather than just redrawn: a row that reads a preference is built by
 /// the catalog, so a plain -reloadData would redraw the stale row. The base
@@ -317,6 +375,40 @@ static UIImage *MSGPSettingsIcon(NSString *name) {
     self.navigationController.navigationBar.scrollEdgeAppearance = appearance;
     self.navigationController.navigationBar.compactAppearance = appearance;
     self.navigationController.navigationBar.tintColor = MSGPTintColor();
+    // The back button a push shows is built from this item, so it is ours too.
+    self.navigationItem.backBarButtonItem =
+        [[MSGPBarButtonItem alloc] initWithTitle:@"" style:UIBarButtonItemStylePlain
+                                          target:nil action:nil];
+
+    // The repository sits opposite the back button on every page, so it is
+    // reachable from wherever the user happens to be.
+    // The artwork is 40pt square, which a bar item would show at its full size.
+    UIImage *mark = [MSGPScaledIcon(MSGPSettingsIcon(@"github"), 22)
+        imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    MSGPBarButtonItem *repository =
+        [[MSGPBarButtonItem alloc] initWithImage:mark style:UIBarButtonItemStylePlain
+                                          target:self action:@selector(openRepository)];
+    // The glyph is a disc with the mark cut out of it, so the icon colour paints
+    // the disc, the way the about card carries it.
+    repository.tintColor = MSGPIconColor();
+    repository.msgpPlain = YES;
+    self.navigationItem.rightBarButtonItem = repository;
+}
+
+- (void)openRepository {
+    NSURL *url = [NSURL URLWithString:kGitHubURL];
+    if (url) [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+}
+
+// Messenger swizzles -viewIsAppearing: to replace the system back button of
+// every pushed controller with its own custom-view item, which has no glass.
+// Taking that item off again restores the system one built from the item above.
+- (void)viewIsAppearing:(BOOL)animated {
+    [super viewIsAppearing:animated];
+    UIView *custom = self.navigationItem.leftBarButtonItem.customView;
+    if (custom && [NSStringFromClass(custom.class) hasPrefix:@"MSG"]) {
+        self.navigationItem.leftBarButtonItem = nil;
+    }
 }
 
 #pragma mark Spacing (tight, even gaps between cards)
@@ -392,16 +484,26 @@ static UIImage *MSGPSettingsIcon(NSString *name) {
             valueLabel.text = value;
             [pieces addObject:valueLabel];
         }
+        // A row that opens a sheet of choices carries the up/down glyph instead
+        // of the push chevron, so a dropdown does not read as another page.
+        BOOL isPicker = [row[kRowKey] isEqualToString:kActionCacheSchedule] ||
+                        [row[kRowKey] isEqualToString:kActionTabBarStyle];
         // An action row that pushes a page of its own adds its id to this test
         // (e.g. `|| [row[kRowKey] isEqualToString:kActionAppIcon]`).
         BOOL showChevron = [type isEqualToString:kTypeCategory] ||
                            row[kRowCategory] != nil ||
+                           isPicker ||
                            [row[kRowKey] isEqualToString:kActionAppIcon] ||
                            [row[kRowKey] isEqualToString:kActionLanguage] ||
-                           [row[kRowKey] isEqualToString:kActionWelcome];
+                           [row[kRowKey] isEqualToString:kActionWelcome] ||
+                           [row[kRowKey] isEqualToString:kActionWordmark] ||
+                           [row[kRowKey] isEqualToString:kActionWordmarkColor] ||
+                           [row[kRowKey] isEqualToString:kActionLEMWallpaper] ||
+                           [row[kRowKey] isEqualToString:kActionLEMDiagnostics];
         if (showChevron) {
             UIImageView *chevron = [[UIImageView alloc] initWithImage:
-                [UIImage msgp_symbolNamed:@"chevron.right" size:13 weight:UIImageSymbolWeightSemibold]];
+                [UIImage msgp_symbolNamed:(isPicker ? @"chevron.up.chevron.down" : @"chevron.right")
+                                     size:13 weight:UIImageSymbolWeightSemibold]];
             chevron.tintColor = UIColor.tertiaryLabelColor;
             [chevron setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
             [chevron setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
@@ -476,6 +578,26 @@ static UIImage *MSGPSettingsIcon(NSString *name) {
                             [MSGPCacheCleaner formattedByteSize:bytesFreed]]
                 success:YES];
     }];
+}
+
+// Write the recorded diagnostic log to a text file and hand it to the share
+// sheet, so a bug report can carry it.
+- (void)exportLogs {
+    if (MSGPLogLineCount() == 0) {
+        [MSGPToastManager.shared showMessage:MSGPL(@"toast.logEmpty") success:NO];
+        return;
+    }
+    NSURL *file = MSGPLogWriteExportFile();
+    if (!file) {
+        [MSGPToastManager.shared showMessage:MSGPL(@"toast.logEmpty") success:NO];
+        return;
+    }
+    UIActivityViewController *share =
+        [[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil];
+    share.popoverPresentationController.sourceView = self.view;
+    share.popoverPresentationController.sourceRect =
+        CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 0, 0);
+    [self presentViewController:share animated:YES completion:nil];
 }
 
 - (void)msgpToggleSwitch:(UISwitch *)sender {
@@ -597,12 +719,30 @@ static NSDictionary *MSGPSection(NSString *footer, NSArray *rows) {
 /// decides the order they are shown in.
 static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
     return @[
+        @{ kRowTitle : @"LEM Mod", kRowDesc : @"Liquid Glass, tên, màu, ảnh nền và chẩn đoán",
+           kRowIcon : @"sparkles", kRowCategory : @[
+            MSGPSection(@"Kính Apple cho giao diện chat, không phủ thêm tab bar hoặc tìm kiếm.", @[
+                MSGPSwitchRow(@"lem.chat.nativeGlass", @"Liquid Glass", @"Ô nhập, bong bóng, cụm nút header và menu nhấn giữ", @"sparkles"),
+            ]),
+            MSGPSection(nil, @[
+                MSGPActionRow(kActionWordmark, @"Đổi chữ Messenger", @"Tùy chỉnh chữ ở đầu danh sách tin nhắn", @"textformat", NO),
+                MSGPActionRow(kActionWordmarkColor, @"Màu chữ Messenger", @"Chọn màu hoặc nhập HEX", @"paintpalette", NO),
+                MSGPActionRow(kActionLEMWallpaper, @"Ảnh nền tùy chỉnh", @"Chọn ảnh và chỉnh độ hiển thị, làm mờ, độ tối", @"photo.on.rectangle", NO),
+            ]),
+            MSGPSection(@"Chỉ ghi trạng thái giao diện, không ghi nội dung chat hay tên liên hệ.", @[
+                MSGPSwitchRow(@"lem.instant.hide", @"Ẩn Ảnh tức thì", @"Ẩn nút nổi phía dưới bên phải nếu nhận diện được", @"eye.slash"),
+                MSGPActionRow(kActionLEMUIPick, @"Chạm nhận diện UI", @"Đóng cài đặt và chạm một lần vào giao diện cần kiểm tra", @"scope", NO),
+                MSGPActionRow(kActionLEMUIClear, @"Xóa mẫu nhận diện", @"Xóa dữ liệu chạm đang lưu trong bộ nhớ", @"trash", NO),
+                MSGPActionRow(kActionLEMDiagnostics, @"Sao chép chẩn đoán LEM Mod", @"Phiên bản, hook và trạng thái kính / ảnh nền", @"doc.on.doc", NO),
+            ]),
+        ]},
         @{ kRowTitle : MSGPL(@"cat.appearance.title"), kRowDesc : MSGPL(@"cat.appearance.summary"),
            kRowIcon : @"magic", kRowCategory : @[
             MSGPSection(nil, @[
                 MSGPActionRow(kActionAppIcon, MSGPL(@"row.appicon.title"),
                               MSGPL(@"row.appicon.desc"), @"app.badge", NO),
                 MSGPTabBarStyleRow(),
+
             ]),
         ]},
         @{ kRowTitle : MSGPL(@"cat.subscriber.title"), kRowDesc : MSGPL(@"cat.subscriber.summary"),
@@ -638,7 +778,7 @@ static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
                 MSGPSwitchRow(MSGPKeyHideAlsoFromMeta, MSGPL(@"row.hidealsofrommeta.title"),
                               MSGPL(@"row.hidealsofrommeta.desc"), @"rectangle.stack"),
             ]),
-            MSGPSection(MSGPL(@"footer.hidetabs"), @[
+            MSGPSection(nil, @[
                 MSGPSwitchRow(MSGPKeyHidePeopleTab, MSGPL(@"row.hidepeopletab.title"),
                               MSGPL(@"row.hidepeopletab.desc"), @"person.2"),
                 MSGPSwitchRow(MSGPKeyHideNotificationsTab, MSGPL(@"row.hidenotificationstab.title"),
@@ -647,22 +787,36 @@ static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
         ]},
         @{ kRowTitle : MSGPL(@"cat.media.title"), kRowDesc : MSGPL(@"cat.media.summary"),
            kRowIcon : @"photo.on.rectangle", kRowCategory : @[
+            // Quality, sending above receiving.
             MSGPSection(nil, @[
                 MSGPSwitchRow(MSGPKeyUploadHDPhotos, MSGPL(@"row.uploadhd.title"),
                               MSGPL(@"row.uploadhd.desc"), @"photo.badge.checkmark"),
-                MSGPSwitchRow(MSGPKeyUnlimitedViewOnce, MSGPL(@"row.unlimitedviewonce.title"),
-                              MSGPL(@"row.unlimitedviewonce.desc"), @"eye.circle"),
+                MSGPSwitchRow(MSGPKeyDownloadHDMedia, MSGPL(@"row.downloadhd.title"),
+                              MSGPL(@"row.downloadhd.desc"), @"arrow.down.circle"),
+            ]),
+            // What an open piece of media allows.
+            MSGPSection(nil, @[
                 MSGPSwitchRow(MSGPKeySaveOnLongPress, MSGPL(@"row.savelongpress.title"),
                               MSGPL(@"row.savelongpress.desc"), @"square.and.arrow.down"),
+                MSGPSwitchRow(MSGPKeyUnlimitedViewOnce, MSGPL(@"row.unlimitedviewonce.title"),
+                              MSGPL(@"row.unlimitedviewonce.desc"), @"eye.circle"),
             ]),
         ]},
         @{ kRowTitle : MSGPL(@"cat.privacy.title"), kRowDesc : MSGPL(@"cat.privacy.summary"),
            kRowIcon : @"incognito", kRowCategory : @[
+            // What the other side is told.
             MSGPSection(nil, @[
+                MSGPSwitchRow(MSGPKeyReadChatsAnonymously, MSGPL(@"row.readchats.title"),
+                              MSGPL(@"row.readchats.desc"), @"eye.slash"),
                 MSGPSwitchRow(MSGPKeyNoScreenshotDetection, MSGPL(@"row.noscreenshot.title"),
                               MSGPL(@"row.noscreenshot.desc"), @"camera.viewfinder"),
                 MSGPSwitchRow(MSGPKeyAllowScreenCapture, MSGPL(@"row.allowcapture.title"),
                               MSGPL(@"row.allowcapture.desc"), @"camera.on.rectangle"),
+            ]),
+            // A guard on this device, which tells nobody anything.
+            MSGPSection(nil, @[
+                MSGPSwitchRow(MSGPKeyCallConfirmation, MSGPL(@"row.callconfirm.title"),
+                              MSGPL(@"row.callconfirm.desc"), @"phone.circle"),
             ]),
         ]},
         @{ kRowTitle : MSGPL(@"cat.general.title"), kRowDesc : MSGPL(@"cat.general.summary"),
@@ -694,6 +848,20 @@ static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
                               @"arrow.counterclockwise", YES),
             ]),
         ]},
+        @{ kRowTitle : MSGPL(@"cat.logs.title"), kRowDesc : MSGPL(@"cat.logs.summary"),
+           kRowIcon : @"ladybug.fill", kRowCategory : @[
+            MSGPSection(nil, @[
+                MSGPInfoRow(MSGPL(@"logs.recordedlines"),
+                            [NSString stringWithFormat:@"%lu", (unsigned long)MSGPLogLineCount()],
+                            @"doc.text", nil),
+            ]),
+            MSGPSection(nil, @[
+                MSGPActionRow(kActionLogExport, MSGPL(@"row.logexport.title"),
+                              MSGPL(@"row.logexport.desc"), @"square.and.arrow.up", NO),
+                MSGPActionRow(kActionLogClear, MSGPL(@"row.logclear.title"),
+                              MSGPL(@"row.logclear.desc"), @"trash.fill", NO),
+            ]),
+        ]},
     ];
 }
 
@@ -705,6 +873,8 @@ static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
 static NSArray<NSDictionary *> *MSGPCategories(void) {
     return [MSGPCategoryCatalog() sortedArrayUsingComparator:
         ^NSComparisonResult(NSDictionary *first, NSDictionary *second) {
+        BOOL a=[first[kRowTitle] isEqualToString:@"LEM Mod"], b=[second[kRowTitle] isEqualToString:@"LEM Mod"];
+        if(a!=b)return a?NSOrderedAscending:NSOrderedDescending;
         return [(NSString *)first[kRowTitle] localizedStandardCompare:second[kRowTitle]];
     }];
 }
@@ -773,6 +943,19 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
         [self clearCache];
     } else if ([action isEqualToString:kActionCacheSchedule]) {
         [self presentCacheSchedulePicker];
+    } else if ([action isEqualToString:kActionLEMWallpaper]) {
+        [self.navigationController pushViewController:LEMWallpaperSettings() animated:YES];
+    } else if ([action isEqualToString:kActionLEMUIPick]) {
+        UIViewController *presented = self.navigationController ?: self;
+        [presented dismissViewControllerAnimated:YES completion:^{ LEMArmUIPick(); }];
+    } else if ([action isEqualToString:kActionLEMUIClear]) {
+        LEMClearUIPick();
+    } else if ([action isEqualToString:kActionLEMDiagnostics]) {
+        [self presentLEMDiagnostics];
+    } else if ([action isEqualToString:kActionWordmarkColor]) {
+        [self presentLEMWordmarkColorPicker];
+    } else if ([action isEqualToString:kActionWordmark]) {
+        [self presentLEMWordmarkEditor];
     } else if ([action isEqualToString:kActionTabBarStyle]) {
         [self presentTabBarStylePicker];
     } else if ([action isEqualToString:kActionWelcome]) {
@@ -781,6 +964,14 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
                                  completion:^{ [MSGPWelcomeController present]; }];
     } else if ([action isEqualToString:kActionCheckUpdate]) {
         [MSGPUpdateChecker checkManually];
+    } else if ([action isEqualToString:kActionLogExport]) {
+        [self exportLogs];
+    } else if ([action isEqualToString:kActionLogClear]) {
+        MSGPLogClear();
+        // Rebuild the page so the recorded-line count drops to 0 at once, rather
+        // than showing the pre-clear count until the user leaves and comes back.
+        [self reloadCurrentCategory];
+        [MSGPToastManager.shared showMessage:MSGPL(@"toast.logCleared") success:YES];
     }
 }
 
@@ -801,6 +992,104 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     [self reloadCurrentCategory];
+}
+
+- (void)presentLEMDiagnostics {
+    NSString *app = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?";
+    NSString *build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?";
+    NSString *report = [NSString stringWithFormat:@"LEM Mod 1.0.2 • UI beta 7\nMessenger %@ (%@) | %@\n%@\n%@\n%@\n%@\nTên riêng: %@ | màu riêng: %@",
+       app,build,NSProcessInfo.processInfo.operatingSystemVersionString,LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMUIPickReport(),
+       [MSGPPrefs.shared stringForKey:kLEMWordmarkText].length?@"ON":@"OFF",
+       [MSGPPrefs.shared stringForKey:kLEMWordmarkColor].length?@"ON":@"OFF"];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Chẩn đoán LEM Mod" message:report preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Sao chép" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        UIPasteboard.generalPasteboard.string = report;
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)presentLEMWordmarkHexEditor {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Màu HEX"
+        message:@"Nhập mã 6 ký tự, ví dụ #C7A054." preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"#C7A054";
+        field.text = [MSGPPrefs.shared stringForKey:kLEMWordmarkColor];
+        field.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    __weak UIAlertController *weakAlert = alert;
+    __weak __typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Lưu" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSString *hex = [weakAlert.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if ([hex hasPrefix:@"#"]) hex = [hex substringFromIndex:1];
+        if (hex.length != 6 || [hex rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"] invertedSet]].location != NSNotFound) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UIAlertController *error = [UIAlertController alertControllerWithTitle:@"Mã màu không hợp lệ" message:@"Hãy nhập 6 ký tự HEX." preferredStyle:UIAlertControllerStyleAlert];
+                [error addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+                [weakSelf presentViewController:error animated:YES completion:nil];
+            });
+            return;
+        }
+        [MSGPPrefs.shared setString:[@"#" stringByAppendingString:hex.uppercaseString] forKey:kLEMWordmarkColor];
+        [MSGPPrefs.shared commit];
+        [weakSelf reloadCurrentCategory];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)presentLEMWordmarkColorPicker {
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Màu chữ Messenger" message:@"Chỉ thay đổi chữ ở đầu danh sách chat." preferredStyle:UIAlertControllerStyleActionSheet];
+    NSArray *presets = @[@[@"Mặc định theo hệ thống", @""], @[@"Xanh Messenger", @"#168AFF"], @[@"Hồng Sakura", @"#FFB7D5"], @[@"Tím pastel", @"#C4A5FF"], @[@"Vàng champagne", @"#E2C89A"], @[@"Xanh ngọc", @"#75E6D1"], @[@"Trắng bạc", @"#E6E9EF"]];
+    __weak __typeof(self) weakSelf = self;
+    for (NSArray *preset in presets) {
+        [sheet addAction:[UIAlertAction actionWithTitle:preset[0] style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            NSString *hex = preset[1];
+            [MSGPPrefs.shared setString:hex.length ? hex : nil forKey:kLEMWordmarkColor];
+            [MSGPPrefs.shared commit];
+            [weakSelf reloadCurrentCategory];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Nhập mã HEX…" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf presentLEMWordmarkHexEditor]; });
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = self.view;
+    sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 0, 0);
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)presentLEMWordmarkEditor {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Đổi chữ Messenger"
+        message:@"Nhập tên của anh, tối đa 24 ký tự. Để trống để dùng logo gốc."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"messenger";
+        field.text = [MSGPPrefs.shared stringForKey:kLEMWordmarkText];
+        field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+        field.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    __weak UIAlertController *weakAlert = alert;
+    __weak __typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Lưu" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSString *value = [weakAlert.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (value.length > 24) {
+            NSUInteger end = [value rangeOfComposedCharacterSequenceAtIndex:23].location;
+            value = [value substringToIndex:end];
+        }
+        [MSGPPrefs.shared setString:value.length ? value : nil forKey:kLEMWordmarkText];
+        [MSGPPrefs.shared commit];
+        [weakSelf reloadCurrentCategory];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Khôi phục chữ gốc" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        [MSGPPrefs.shared setString:nil forKey:kLEMWordmarkText];
+        [MSGPPrefs.shared setString:nil forKey:kLEMWordmarkColor];
+        [MSGPPrefs.shared commit];
+        [weakSelf reloadCurrentCategory];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 /// What the floating tab bar is made of.
@@ -874,25 +1163,123 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
 
 @implementation MSGPSettingsMenuController {
     NSArray<NSArray<NSDictionary *> *> *_sections;  // menu sections of rows
+    NSString *_query;                               // live search text, empty when idle
+    MSGPSearchBar *_search;                         // floats over the list, not inside it
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = MSGPL(@"nav.settings");
     self.navigationItem.leftBarButtonItem =
-        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose
-                                                      target:self action:@selector(dismissSettings)];
+        [[MSGPBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"chevron.left"]
+                                           style:UIBarButtonItemStylePlain
+                                          target:self action:@selector(dismissSettings)];
     self.navigationItem.leftBarButtonItem.tintColor = MSGPTintColor();
+    // The root of a full-screen modal has nothing to pop, so the system back
+    // swipe does nothing here; a left-edge pan dismisses it instead.
+    UIScreenEdgePanGestureRecognizer *edge = [[UIScreenEdgePanGestureRecognizer alloc]
+        initWithTarget:self action:@selector(edgeSwipeBack:)];
+    edge.edges = UIRectEdgeLeft;
+    [self.view addGestureRecognizer:edge];
+
+    UIEdgeInsets insets = self.tableView.contentInset;
+    insets.bottom += MSGPSearchBar.reservedHeight;
+    self.tableView.contentInset = insets;
+    self.tableView.verticalScrollIndicatorInsets = insets;
+    self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+
     [self rebuild];
+}
+
+/// The bar belongs to the navigation view, not to this screen: a table
+/// controller's own view is the table, where a pinned subview is content and
+/// scrolls away with it. Installed once the navigation stack exists.
+- (void)installSearchBar {
+    if (_search) return;
+    UIView *host = self.navigationController.view ?: self.view;
+    __weak __typeof(self) weakSelf = self;
+    _search = [MSGPSearchBar barInView:host placeholder:MSGPL(@"search.placeholder")];
+    _search.onChange = ^(NSString *query) { [weakSelf searchFor:query]; };
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    _search.hidden = YES;
+}
+
+- (void)dealloc {
+    [_search removeFromSuperview];
+}
+
+- (void)searchFor:(NSString *)query {
+    if ([query isEqualToString:_query ?: @""]) return;
+    _query = query;
+    [self rebuild];
+    [self.tableView reloadData];
+    if (self.tableView.numberOfSections) {
+        [self.tableView scrollRectToVisible:CGRectMake(0, 0, 1, 1) animated:NO];
+    }
+}
+
+/// Every row of every category whose title or description carries the query,
+/// each tagged with the page it came from so a tap can land there.
+- (void)rebuildSearchResults {
+    NSStringCompareOptions options = NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch;
+    NSMutableArray *results = [NSMutableArray array];
+
+    for (NSDictionary *category in MSGPCategories()) {
+        NSString *name = category[kRowTitle];
+        if ([name rangeOfString:_query options:options].location != NSNotFound) {
+            [results addObject:@{
+                kRowType : kTypeCategory,
+                kRowTitle : name,
+                kRowDesc : category[kRowDesc] ?: @"",
+                kRowIcon : category[kRowIcon] ?: @"gear",
+                kRowCategory : category[kRowCategory],
+            }];
+        }
+        for (NSDictionary *section in category[kRowCategory]) {
+            for (NSDictionary *row in section[kSecRows]) {
+                NSString *title = row[kRowTitle];
+                NSString *desc = row[kRowDesc];
+                BOOL hit = (title.length &&
+                            [title rangeOfString:_query options:options].location != NSNotFound) ||
+                           (desc.length &&
+                            [desc rangeOfString:_query options:options].location != NSNotFound);
+                if (!hit) continue;
+                NSMutableDictionary *result = [row mutableCopy];
+                result[kRowOwner] = category;
+                [results addObject:result];
+            }
+        }
+    }
+
+    _sections = results.count
+                    ? @[ results ]
+                    : @[ @[ MSGPInfoRow(MSGPL(@"search.empty"), @"", @"magnifyingglass", nil) ] ];
+}
+
+- (void)edgeSwipeBack:(UIScreenEdgePanGestureRecognizer *)gesture {
+    if (gesture.state == UIGestureRecognizerStateEnded &&
+        [gesture translationInView:self.view].x > 60) {
+        [self dismissSettings];
+    }
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    [self installSearchBar];
+    _search.hidden = NO;
     [self rebuild];
     [self.tableView reloadData];
 }
 
 - (void)rebuild {
+    if (_query.length) {
+        [self rebuildSearchResults];
+        return;
+    }
+
     NSMutableArray *categoryRows = [NSMutableArray array];
     for (NSDictionary *category in MSGPCategories()) {
         [categoryRows addObject:@{
@@ -920,21 +1307,17 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
 
     [sections addObject:@[
         MSGPInfoRow(MSGPL(@"info.developer"), @"S. SHAJON", @"people", nil),
-        MSGPInfoRow(MSGPL(@"info.telegram"), @"@ReFacebookPlus", @"telegram", kTelegramURL),
         MSGPInfoRow(MSGPL(@"info.github"), kGitHubOwner, @"github", kGitHubURL),
+        MSGPInfoRow(MSGPL(@"info.telegram"), @"@ReFacebookPlus", @"telegram", kTelegramURL),
         MSGPInfoRow(MSGPL(@"info.plusVersion"), MSGP_VERSION, @"logo", nil),
-        MSGPInfoRow(MSGPL(@"info.appVersion"), msgrVersion, @"message.fill", nil),
+        MSGPInfoRow(MSGPL(@"info.appVersion"), msgrVersion, @"messenger", nil),
         MSGPInfoRow(MSGPL(@"info.iosVersion"), osVersion, @"gear", nil),
         MSGPInfoRow(MSGPL(@"info.deviceName"), MSGPDeviceDisplayName(), @"iphone", nil),
     ]];
 
-    // Reset sits here rather than inside a category, so it stays reachable
-    // whatever the catalog holds. Suspend is below it because several options
-    // only take effect on a fresh launch, and this is the one-tap way to
-    // force-close the app.
+    // Several options only take effect on a fresh launch, so this sits right
+    // under the info card as the one-tap way to force-close the app.
     [sections addObject:@[
-        MSGPActionRow(kActionReset, MSGPL(@"row.reset.title"), nil,
-                      @"arrow.counterclockwise", YES),
         MSGPActionRow(kActionSuspend, MSGPL(@"row.suspend.title"), MSGPL(@"row.suspend.desc"),
                       @"power", NO),
     ]];
@@ -959,6 +1342,15 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     NSDictionary *row = _sections[indexPath.section][indexPath.row];
+
+    // A result that is not a switch is reached on its own page, where the rest
+    // of its section gives it context.
+    NSDictionary *owner = row[kRowOwner];
+    if (owner && ![row[kRowType] isEqualToString:kTypeSwitch]) {
+        [self.navigationController pushViewController:
+            [[MSGPSettingsDetailController alloc] initWithCategory:owner] animated:YES];
+        return;
+    }
 
     if ([row[kRowType] isEqualToString:kTypeCategory]) {
         [self.navigationController pushViewController:
