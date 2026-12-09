@@ -18,7 +18,7 @@ on:
       - ".github/ISSUE_TEMPLATE/**"
       - ".github/PULL_REQUEST_TEMPLATE.md"
   push:
-    branches: [main, lem-glass-v102]
+    branches: [main, lem-glass-v102, lem-ui-beta8]
     paths-ignore:
       - "**.md"
       - "LICENSE"
