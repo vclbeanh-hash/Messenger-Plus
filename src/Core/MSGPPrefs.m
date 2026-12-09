@@ -71,6 +71,8 @@ static NSString *const kSuiteName = @"com.shajon.msgplus";
         @"lem.privacy.notificationPreview" : @NO,
         @"lem.wallpaper.chat" : @NO,
         @"lem.glass.spring" : @NO,
+        @"lem.voice9.enabled" : @NO,
+        @"lem.voice9.style" : @1,
         @"lem.wallpaper.zoom" : @0.0,
         @"lem.wallpaper.x" : @0.5,
         @"lem.wallpaper.y" : @0.5,
