@@ -20,6 +20,10 @@ static NSHashTable<UIView *> *rendererViews;
 static NSMutableOrderedSet<NSString *> *shapeLog;
 static BOOL captureActive,modelHook,providerBuildHook,providerBindHook;
 static NSUInteger captured,cacheHits,generated,bound,confirmed,shown,markerOnly,unmapped,noLabel;
+static NSUInteger textReads,eligibleReads,blockedShape,blockedIdentity,blockedOrdinary,providerNonNil,providerUnsentInput;
+static BOOL threadProviderHook;
+static NSString *modelShapeFailure=@"Chưa kiểm tra";
+static NSMutableOrderedSet<NSString *> *actualProviders;
 static char kBinding,kPresentation;
 static Class modelClass;
 static _Thread_local BOOL readingModelText;
@@ -48,17 +52,23 @@ static id readObject(id o,NSString *name){return ((id(*)(id,SEL))objc_msgSend)(o
 static BOOL readBool(id o,NSString *name){return ((BOOL(*)(id,SEL))objc_msgSend)(o,NSSelectorFromString(name));}
 static int readInt(id o,NSString *name){return ((int(*)(id,SEL))objc_msgSend)(o,NSSelectorFromString(name));}
 static long long readLong(id o,NSString *name){return ((long long(*)(id,SEL))objc_msgSend)(o,NSSelectorFromString(name));}
+static BOOL checkedGetter(Class c,NSString *name,char expected){
+    if(getter(c,name,expected))return YES;
+    Method m=class_getInstanceMethod(c,NSSelectorFromString(name));
+    modelShapeFailure=[NSString stringWithFormat:@"%@ expected %c | actual %s",name,expected,m?method_getTypeEncoding(m):"missing"];
+    return NO;
+}
 static BOOL modelShapeOK(Class c){
-    for(NSString *n in @[@"text",@"messageId",@"authoritativeMessageId"])if(!getter(c,n,'@'))return NO;
-    for(NSString *n in @[@"viewerId",@"threadKey",@"senderId",@"unsentTimestampMs",@"messageExpireTimestampMs",@"messageDeleteTimestampMs",@"messageRemainingVisibleTimespanMs"])if(!getter(c,n,'q'))return NO;
-    for(NSString *n in @[@"mailboxType",@"messageVisibleTimespanSec",@"messageEphemeralStatus"])if(!getter(c,n,'i'))return NO;
-    for(NSString *n in @[@"isUnsent",@"isSentByViewer",@"hasAttachment",@"isAdminMessage",@"isFiltered",@"isPlaceholder",@"shouldHideMessageForViewer",@"hasXmaAttachment"])if(!getter(c,n,'B'))return NO;
-    return YES;
+    for(NSString *n in @[@"text",@"messageId",@"authoritativeMessageId"])if(!checkedGetter(c,n,'@'))return NO;
+    for(NSString *n in @[@"viewerId",@"threadKey",@"senderId",@"unsentTimestampMs",@"messageExpireTimestampMs",@"messageDeleteTimestampMs"])if(!checkedGetter(c,n,'q'))return NO;
+    for(NSString *n in @[@"mailboxType",@"messageVisibleTimespanSec",@"messageEphemeralStatus",@"messageRemainingVisibleTimespanMs"])if(!checkedGetter(c,n,'i'))return NO;
+    for(NSString *n in @[@"isUnsent",@"isSentByViewer",@"hasAttachment",@"isAdminMessage",@"isFiltered",@"isPlaceholder",@"shouldHideMessageForViewer",@"hasXmaAttachment"])if(!checkedGetter(c,n,'B'))return NO;
+    modelShapeFailure=@"OK";return YES;
 }
 static BOOL ordinary(id m,BOOL afterRecall){
     if(!isExactModel(m))return NO;
     if(readBool(m,@"isSentByViewer")||readBool(m,@"hasAttachment")||readBool(m,@"hasXmaAttachment")||readBool(m,@"isAdminMessage")||readBool(m,@"isFiltered")||readBool(m,@"isPlaceholder")||readBool(m,@"shouldHideMessageForViewer"))return NO;
-    if(readInt(m,@"messageVisibleTimespanSec")>0||readInt(m,@"messageEphemeralStatus")!=0||readLong(m,@"messageExpireTimestampMs")>0||readLong(m,@"messageRemainingVisibleTimespanMs")>0)return NO;
+    if(readInt(m,@"messageVisibleTimespanSec")>0||readInt(m,@"messageEphemeralStatus")!=0||readLong(m,@"messageExpireTimestampMs")>0||readInt(m,@"messageRemainingVisibleTimespanMs")>0)return NO;
     if(getter(modelClass,@"isUnreadablePlaceholder",'B')&&readBool(m,@"isUnreadablePlaceholder"))return NO;
     if(!afterRecall&&readLong(m,@"messageDeleteTimestampMs")>0)return NO;
     return YES;
@@ -82,10 +92,13 @@ static void pruneLocked(NSTimeInterval now){
 }
 static BOOL canCapture(void){@synchronized(textCache){return captureActive;}}
 static void rememberText(id m,id value){
-    if(!canCapture()||![value isKindOfClass:NSString.class]||![value length]||[value length]>4096)return;
+    @synchronized(textCache){textReads++;}
+    if(!canCapture())return;
+    if(![value isKindOfClass:NSString.class]||![value length]||[value length]>4096){@synchronized(textCache){blockedShape++;}return;}
     @try{
-        if(!ordinary(m,NO)||readBool(m,@"isUnsent")||readLong(m,@"unsentTimestampMs")>0)return;
-        NSArray *key=messageKey(m);if(!key)return;
+        if(!ordinary(m,NO)||readBool(m,@"isUnsent")||readLong(m,@"unsentTimestampMs")>0){@synchronized(textCache){blockedOrdinary++;}return;}
+        NSArray *key=messageKey(m);if(!key){@synchronized(textCache){blockedIdentity++;}return;}
+        @synchronized(textCache){eligibleReads++;}
         NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
         @synchronized(textCache){
             if(!captureActive)return;
@@ -151,7 +164,11 @@ static id findModel(id o,NSUInteger depth,NSUInteger *budget){
 static NSDictionary *bindingFor(id value){
     if(!modelHook||!value)return nil;
     @try{
-        NSUInteger budget=20;id m=findModel(value,0,&budget);if(!m)return nil;
+        id m=nil;
+        if([NSStringFromClass(object_getClass(value)) isEqualToString:@"MSGMessageRowComponentInput"]&&getter(object_getClass(value),@"message",'@')){id message=readObject(value,@"message");if(isExactModel(message))m=message;}
+        else if(isExactModel(value))m=value;
+        else {NSUInteger budget=20;m=findModel(value,0,&budget);}
+        if(!m)return nil;
         BOOL unsent=readBool(m,@"isUnsent")&&readLong(m,@"unsentTimestampMs")>0;
         if(!unsent)return @{@"confirmed":@NO};
         NSArray *key=ordinary(m,YES)?messageKey(m):nil;
@@ -248,7 +265,42 @@ static void refreshCaptureState(BOOL active){
 static void replaceMethod(Class c,SEL sel,Method m,IMP replacement){
     if(!class_addMethod(c,sel,replacement,method_getTypeEncoding(m)))class_replaceMethod(c,sel,replacement,method_getTypeEncoding(m));
 }
+// The non-Spectra plugin's exact factory was present in the device log.
+// Inspect only its returned class and method signatures, never its instance data.
+static void logActualProvider(id provider){
+    if(!provider)return;
+    Class c=object_getClass(provider);NSString *name=NSStringFromClass(c);
+    @synchronized(actualProviders){
+        if([actualProviders containsObject:name]||actualProviders.count>=3)return;
+        [actualProviders addObject:name];
+    }
+    NSMutableArray *lines=[NSMutableArray new];
+    for(Class p=c;p&&p!=NSObject.class&&lines.count<80;p=class_getSuperclass(p)){
+        [lines addObject:[NSString stringWithFormat:@"Actual provider class %@ : %@",NSStringFromClass(p),NSStringFromClass(class_getSuperclass(p))]];
+        unsigned count=0;Method *methods=class_copyMethodList(p,&count);
+        for(unsigned i=0;i<count&&lines.count<80;i++){
+            Method m=methods[i];NSString *sel=NSStringFromSelector(method_getName(m));
+            [lines addObject:[NSString stringWithFormat:@"- %@ | %s",sel,method_getTypeEncoding(m)?:"?"]];
+        }
+        free(methods);
+    }
+    @synchronized(actualProviders){[actualProviders addObjectsFromArray:lines];}
+}
+static void installThreadProviderProbe(void){
+    if(threadProviderHook)return;
+    Class c=NSClassFromString(@"MSGMessageTombstonesRendererThreadScopedPlugin");
+    SEL sel=NSSelectorFromString(@"MSGMessageRowTombstonesPlugin_MSGMessageRowGetComponentProvider");
+    Method m=class_getInstanceMethod(c,sel);
+    if(!c||!signature(m,'@',0,""))return;
+    IMP original=method_getImplementation(m);
+    replaceMethod(c,sel,m,imp_implementationWithBlock(^id(id obj){
+        id provider=((id(*)(id,SEL))original)(obj,sel);
+        logActualProvider(provider);return provider;
+    }));
+    threadProviderHook=YES;
+}
 static void installRenderer(void){
+    installThreadProviderProbe();
     if(!modelHook){
         Class c=NSClassFromString(@"MSGTempMessageListItemModel");
         if(c&&modelShapeOK(c)){
@@ -271,6 +323,8 @@ static void installRenderer(void){
             NSDictionary *binding=bindingFor(input);if(!binding)binding=bindingFor(vm);
             @synchronized(viewModels){
                 generated++;
+                if(vm)providerNonNil++;
+                if([binding[@"confirmed"] boolValue])providerUnsentInput++;
                 if(vm){@try{
                     NSDictionary *previous=[viewModels objectForKey:vm];
                     NSDictionary *next=binding?:@{@"unknown":@YES};
@@ -309,13 +363,16 @@ NSString *LEMRecallRendererReport(void){
     @synchronized(textCache){n=textCache.count;stored=captured;hits=cacheHits;active=captureActive;}
     @synchronized(viewModels){g=generated;b=bound;}
     NSArray *shapes;@synchronized(shapeLog){shapes=[shapeLog array];}
-    return [NSString stringWithFormat:@"Model text hook %@ | Provider VM %@ | Provider bind %@\nRAM cache %@ | entries %lu | captured %lu | hits %lu\nVM generated %lu | bind %lu | confirmed unsent %lu | unmapped %lu | retained rendered %lu | marker rendered %lu | no unique label %lu\n%@",modelHook?@"YES":@"NO",providerBuildHook?@"YES":@"NO",providerBindHook?@"YES":@"NO",active?@"ON":@"OFF",(unsigned long)n,(unsigned long)stored,(unsigned long)hits,(unsigned long)g,(unsigned long)b,(unsigned long)confirmed,(unsigned long)unmapped,(unsigned long)shown,(unsigned long)markerOnly,(unsigned long)noLabel,[shapes componentsJoinedByString:@"\n"]?:@""];
+    NSString *extra;@synchronized(textCache){extra=[NSString stringWithFormat:@"Text reads %lu | eligible %lu | rejected type/empty %lu | rejected nonordinary %lu | rejected identity %lu",(unsigned long)textReads,(unsigned long)eligibleReads,(unsigned long)blockedShape,(unsigned long)blockedOrdinary,(unsigned long)blockedIdentity];}
+    NSString *providerStats;@synchronized(viewModels){providerStats=[NSString stringWithFormat:@"VM nonnil %lu | unsent input %lu",(unsigned long)providerNonNil,(unsigned long)providerUnsentInput];}
+    NSArray *providers;@synchronized(actualProviders){providers=[actualProviders array];}
+    return [NSString stringWithFormat:@"Model text hook %@ | shape %@ | Provider VM %@ | Provider bind %@\nRAM cache %@ | entries %lu | captured %lu | hits %lu\n%@\nVM generated %lu | bind %lu | confirmed unsent %lu | unmapped %lu | retained rendered %lu | marker rendered %lu | no unique label %lu\n%@\nThread provider probe %@\n%@\n%@",modelHook?@"YES":@"NO",modelShapeFailure,providerBuildHook?@"YES":@"NO",providerBindHook?@"YES":@"NO",active?@"ON":@"OFF",(unsigned long)n,(unsigned long)stored,(unsigned long)hits,extra,(unsigned long)g,(unsigned long)b,(unsigned long)confirmed,(unsigned long)unmapped,(unsigned long)shown,(unsigned long)markerOnly,(unsigned long)noLabel,providerStats,threadProviderHook?@"YES":@"NO",[providers componentsJoinedByString:@"\n"]?:@"",[shapes componentsJoinedByString:@"\n"]?:@""];
 }
 __attribute__((constructor)) static void recallRendererBoot(void){
     dispatch_async(dispatch_get_main_queue(),^{
         textCache=[NSMutableDictionary new];
         viewModels=[[NSMapTable alloc]initWithKeyOptions:NSPointerFunctionsWeakMemory|NSPointerFunctionsObjectPointerPersonality valueOptions:NSPointerFunctionsStrongMemory capacity:64];
-        rendererViews=[NSHashTable weakObjectsHashTable];shapeLog=[NSMutableOrderedSet new];
+        rendererViews=[NSHashTable weakObjectsHashTable];shapeLog=[NSMutableOrderedSet new];actualProviders=[NSMutableOrderedSet new];
         refreshCaptureState(UIApplication.sharedApplication.applicationState==UIApplicationStateActive);installRenderer();
         for(NSNumber *delay in @[@1,@4,@12,@30])dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay.doubleValue*NSEC_PER_SEC)),dispatch_get_main_queue(),^{installRenderer();});
         NSTimer *timer=[NSTimer timerWithTimeInterval:.6 repeats:YES block:^(NSTimer *t){
