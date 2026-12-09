@@ -10,6 +10,7 @@
 static char kHeaderFX,kMenuFX,kOriginalFill,kOriginalBorder,kSaved;
 static NSHashTable<UIView *> *headerHosts,*menuHosts;
 static NSMutableSet<NSString *> *menuCandidates,*menuSeen;
+static NSMutableDictionary<NSString *,NSString *> *menuProbe;
 static BOOL enabled(void){return [MSGPPrefs.shared boolForKey:@"lem.chat.nativeGlass"];}
 static BOOL usable(UIView *v){return v.window && !v.hidden && v.alpha>.01;}
 static UIVisualEffectView *makeGlass(BOOL capsule, CGFloat radius) {
@@ -103,14 +104,22 @@ static NSInteger menuKind(NSString *name){
     if(([n containsString:@"message"]||[n containsString:@"thread"]||[n containsString:@"context"])&&([n containsString:@"actionmenu"]||[n containsString:@"contextmenu"]||[n containsString:@"actionlist"]||[n containsString:@"actionpanel"]))return 2;
     return 0;
 }
+static void probeMenu(UIView *v,NSString *reason){
+    NSString *name=NSStringFromClass(v.class);
+    if(menuProbe.count>=30&&!menuProbe[name])return;
+    UIColor *fill=v.backgroundColor;
+    menuProbe[name]=[NSString stringWithFormat:@"%@ %.0fx%.0f r%.0f fill%.2f : %@",name,v.bounds.size.width,v.bounds.size.height,v.layer.cornerRadius,fill?CGColorGetAlpha(fill.CGColor):0,reason];
+}
 static void applyMenu(UIView *v,NSInteger kind){
     if(!NSThread.isMainThread)return;
     if(!enabled()||!usable(v)){removeMenu(v);return;}
     CGFloat w=v.bounds.size.width,h=v.bounds.size.height,sw=v.window.bounds.size.width;
-    if(w<120||w>sw+1 || (kind==1?(h<32||h>76):(h<72||h>360))){removeMenu(v);return;}
-    if(v.layer.cornerRadius<6 && !objc_getAssociatedObject(v,&kMenuFX))return;
+    NSString *name=NSStringFromClass(v.class);
+    BOOL tray=[name isEqualToString:@"MSGThreadReactionTrayView"]||[name hasSuffix:@".MSGFacebookReactionTrayView"];
+    if(w<120||w>sw+1 || (kind==1?(h<32||h>(tray?100:76)):(h<72||h>360))){probeMenu(v,@"size");removeMenu(v);return;}
+    if(!tray&&v.layer.cornerRadius<6 && !objc_getAssociatedObject(v,&kMenuFX)){probeMenu(v,@"radius");return;}
     UIColor *fill=v.backgroundColor;
-    if(!objc_getAssociatedObject(v,&kMenuFX) && (!fill || CGColorGetAlpha(fill.CGColor)<.15))return;
+    if(!objc_getAssociatedObject(v,&kMenuFX) && (!fill || CGColorGetAlpha(fill.CGColor)<.15)){probeMenu(v,@"transparent");return;}
     for(UIView *p=v.superview;p;p=p.superview)if(objc_getAssociatedObject(p,&kMenuFX)||[p isKindOfClass:UIVisualEffectView.class]){removeMenu(v);return;}
     for(UIView *c in v.subviews)if([c isKindOfClass:UIVisualEffectView.class]&&c!=objc_getAssociatedObject(v,&kMenuFX))return;
     for(UIView *c in menuHosts.allObjects)if(c!=v && [c isDescendantOfView:v] && objc_getAssociatedObject(c,&kMenuFX))return;
@@ -126,6 +135,7 @@ static void applyMenu(UIView *v,NSInteger kind){
     }
     fx.frame=v.bounds;fx.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
     v.backgroundColor=UIColor.clearColor;v.layer.borderWidth=0;
+    probeMenu(v,@"applied");
 }
 static void installMenus(void){
     if(!NSClassFromString(@"UIGlassEffect"))return;
@@ -145,7 +155,7 @@ static void installMenus(void){
 }
 __attribute__((constructor)) static void start(void){
     dispatch_async(dispatch_get_main_queue(), ^{
-        headerHosts=[NSHashTable weakObjectsHashTable];menuHosts=[NSHashTable weakObjectsHashTable];menuCandidates=[NSMutableSet new];menuSeen=[NSMutableSet new];
+        headerHosts=[NSHashTable weakObjectsHashTable];menuHosts=[NSHashTable weakObjectsHashTable];menuCandidates=[NSMutableSet new];menuSeen=[NSMutableSet new];menuProbe=[NSMutableDictionary new];
         installMenus();
         for(NSNumber *delay in @[@2,@8,@20,@45])dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay.doubleValue*NSEC_PER_SEC)),dispatch_get_main_queue(),^{installMenus();});
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){installMenus();}];
@@ -160,5 +170,5 @@ NSString *LEMHeaderMenuReport(void){
  NSMutableArray *hits=[NSMutableArray new];
  for(UIView *v in menuHosts.allObjects)if(objc_getAssociatedObject(v,&kMenuFX))[hits addObject:NSStringFromClass(v.class)];
  NSUInteger header=0;for(UIView *v in headerHosts.allObjects)if(objc_getAssociatedObject(v,&kHeaderFX))header++;
- return [NSString stringWithFormat:@"Header glass: %lu\nMenu glass: %@\nMenu seen: %@\nMenu candidates: %@",(unsigned long)header,[hits componentsJoinedByString:@", "],[[[menuSeen allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "],[[[menuCandidates allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "]?:@"none"];
+ return [NSString stringWithFormat:@"Header glass: %lu\nMenu glass: %@\nMenu seen: %@\nMenu candidates: %@\nMenu probes: %@",(unsigned long)header,[hits componentsJoinedByString:@", "],[[[menuSeen allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "],[[[menuCandidates allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "]?:@"none",[[menuProbe allValues] componentsJoinedByString:@" | "]];
 }
