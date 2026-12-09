@@ -30,6 +30,7 @@ extern void LEMClearUIPick(void);
 extern NSString *LEMUIPickReport(void);
 extern NSString *LEMUIPickHistory(void);
 extern NSString *LEMPrivacyReport(void);
+extern NSString *LEMChatWallpaperReport(void);
 extern NSString *LEMCleanReport(void);
 extern UIViewController *LEMGlassSettings(void);
 extern void LEMResetPrivacyLocks(UIViewController *vc);
@@ -732,12 +733,14 @@ static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
             MSGPSection(@"Kính Apple cho giao diện chat, không phủ thêm tab bar hoặc tìm kiếm.", @[
                 MSGPSwitchRow(@"lem.chat.nativeGlass", @"Liquid Glass 2.0", @"Ô nhập, bong bóng, header và menu nhấn giữ", @"sparkles"),
                 MSGPSwitchRow(@"lem.glass.pure", @"Pure Glass", @"Giảm lớp màu của kính chat", @"drop"),
+                MSGPSwitchRow(@"lem.glass.spring", @"Đàn hồi kính khi chạm", @"Hiệu ứng thử nghiệm; tắt nếu ảnh hưởng thao tác", @"waveform.path"),
                 MSGPActionRow(kActionLEMGlass, @"Tùy chỉnh kính", @"Độ trong ô nhập, bong bóng và viền", @"slider.horizontal.3", NO),
             ]),
             MSGPSection(nil, @[
                 MSGPActionRow(kActionWordmark, @"Đổi chữ Messenger", @"Tùy chỉnh chữ ở đầu danh sách tin nhắn", @"textformat", NO),
                 MSGPActionRow(kActionWordmarkColor, @"Màu chữ Messenger", @"Chọn màu hoặc nhập HEX", @"paintpalette", NO),
                 MSGPActionRow(kActionLEMWallpaper, @"Wallpaper Pro", @"Ảnh nền inbox, thu phóng và vị trí", @"photo.on.rectangle", NO),
+                MSGPSwitchRow(@"lem.wallpaper.chat", @"Ảnh nền riêng từng chat", @"Giữ ba ngón tay trong chat để chọn hoặc xóa ảnh", @"photo"),
             ]),
             MSGPSection(@"Clean Messenger • mở lại app nếu gợi ý chưa biến mất. Ẩn khay có thể để lại khoảng trống.", @[
                 MSGPSwitchRow(@"lem.clean.suggestions", @"Ẩn gợi ý kết bạn", @"Thử nghiệm nhận diện PYMK", @"person.crop.circle.badge.minus"),
@@ -750,6 +753,7 @@ static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
             MSGPSection(@"Privacy Pro • khóa cục bộ thử nghiệm, không bảo vệ thông báo hay thiết bị khác.", @[
                 MSGPSwitchRow(@"lem.privacy.chatGesture", @"Thiết lập khóa Face ID từng chat", @"Giữ hai ngón tay trong chat để thêm hoặc bỏ khóa", @"faceid"),
                 MSGPSwitchRow(@"lem.privacy.snapshot", @"Che nội dung đa nhiệm", @"Che màn hình khi rời ứng dụng", @"lock.shield"),
+                MSGPSwitchRow(@"lem.privacy.notificationPreview", @"Ẩn xem trước thông báo cục bộ", @"Không áp dụng thông báo do extension hoặc máy chủ tạo", @"bell.slash"),
                 MSGPActionRow(kActionLEMPrivacyReset, @"Xóa danh sách khóa chat", @"Cần xác thực Face ID", @"lock.open", NO),
             ]),
             MSGPSection(@"Live Debug 3.0 • chỉ ghi trạng thái giao diện, không ghi nội dung chat hay tên liên hệ.", @[
@@ -1026,7 +1030,7 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
 }
 
 - (void)exportLEMDebug {
-    NSString *report=[NSString stringWithFormat:@"LEM UI Beta 8 • Debug\n%@\n%@\n%@\n%@\n%@\n%@",LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMCleanReport(),LEMPrivacyReport(),LEMUIPickHistory()];
+    NSString *report=[NSString stringWithFormat:@"LEM UI Beta 8 • Debug\n%@\n%@\n%@\n%@\n%@\n%@\n%@",LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMChatWallpaperReport(),LEMCleanReport(),LEMPrivacyReport(),LEMUIPickHistory()];
     NSURL *url=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"LEM-Debug-%@.txt",NSUUID.UUID.UUIDString]]];
     if(![report writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil])return;
     UIActivityViewController *share=[[UIActivityViewController alloc]initWithActivityItems:@[url] applicationActivities:nil];
@@ -1037,8 +1041,8 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
 - (void)presentLEMDiagnostics {
     NSString *app = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?";
     NSString *build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?";
-    NSString *report = [NSString stringWithFormat:@"LEM Mod 1.0.2 • UI beta 8\nMessenger %@ (%@) | %@\n%@\n%@\n%@\n%@\n%@\n%@\nTên riêng: %@ | màu riêng: %@",
-       app,build,NSProcessInfo.processInfo.operatingSystemVersionString,LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMUIPickReport(),LEMCleanReport(),LEMPrivacyReport(),
+    NSString *report = [NSString stringWithFormat:@"LEM Mod 1.0.2 • UI beta 8\nMessenger %@ (%@) | %@\n%@\n%@\n%@\n%@\n%@\n%@\n%@\nTên riêng: %@ | màu riêng: %@",
+       app,build,NSProcessInfo.processInfo.operatingSystemVersionString,LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMChatWallpaperReport(),LEMUIPickReport(),LEMCleanReport(),LEMPrivacyReport(),
        [MSGPPrefs.shared stringForKey:kLEMWordmarkText].length?@"ON":@"OFF",
        [MSGPPrefs.shared stringForKey:kLEMWordmarkColor].length?@"ON":@"OFF"];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Chẩn đoán LEM Mod" message:report preferredStyle:UIAlertControllerStyleAlert];
