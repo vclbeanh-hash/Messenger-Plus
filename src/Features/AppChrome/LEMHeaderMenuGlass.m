@@ -307,6 +307,13 @@ void LEMArmUIPick(void);
 static BOOL pickArmed;
 static UIView *pickOverlay;
 static NSUInteger pickGeneration;
+static __weak UIViewController *debugChatOwner;
+static UIButton *debugChatButton;
+static UIView *pickToolbar,*pickOutline;
+static UILabel *pickStatus;
+static BOOL pickChatSession,pickToolbarTop;
+static NSString *const ChatDebugKey=@"lem.debug.inChat";
+NSString *LEMUIPickHistory(void);
 static BOOL instantClass(UIView *v){
     NSString *n=NSStringFromClass(v.class);
     return [n isEqualToString:@"MSGQuicksnapCornerPeek.MSGQuicksnapCornerPeekView"]||
@@ -378,9 +385,18 @@ void LEMInstantRefreshFromInbox(UIView *wordmark){
     NSUInteger budget=3000;instantScan(wordmark.window,0,&budget);
 }
 static void pickStop(void){
-    pickArmed=NO;pickGeneration++;
-    [pickOverlay removeFromSuperview];pickOverlay=nil;
+    pickArmed=NO;pickGeneration++;pickChatSession=NO;
+    [pickOverlay removeFromSuperview];pickOverlay=nil;pickToolbar=nil;pickStatus=nil;
+    [pickOutline removeFromSuperview];pickOutline=nil;
+    debugChatButton.hidden=![MSGPPrefs.shared boolForKey:ChatDebugKey];
 }
+static void pickPlaceToolbar(void){
+    if(!pickOverlay||!pickToolbar)return;
+    CGFloat w=MIN(310,pickOverlay.bounds.size.width-16),h=42;
+    CGFloat y=pickToolbarTop?MAX(pickOverlay.safeAreaInsets.top+8,36):MAX(100,pickOverlay.bounds.size.height*.56);
+    pickToolbar.frame=CGRectMake((pickOverlay.bounds.size.width-w)/2,y,w,h);
+}
+static void pickStart(UIWindow *w,BOOL chat);
 static void collectNearby(UIView *v,UIWindow *w,CGPoint pt,NSUInteger depth,NSUInteger *budget,NSMutableArray<NSDictionary *> *out){
     if(!v||!*budget||depth>32||v.hidden||v.alpha<.01||v==pickOverlay)return;
     (*budget)--;
@@ -398,14 +414,26 @@ static void collectNearby(UIView *v,UIWindow *w,CGPoint pt,NSUInteger depth,NSUI
 @interface LEMUIPickTarget : NSObject
 - (void)pick:(UITapGestureRecognizer *)g;
 - (void)cancel:(id)sender;
+- (void)copy:(id)sender;
+- (void)move:(id)sender;
+- (void)chatStart:(UIButton *)sender;
 @end
 @implementation LEMUIPickTarget
 - (void)cancel:(id)sender{pickStop();}
+- (void)copy:(id)sender{
+    UIPasteboard.generalPasteboard.string=[NSString stringWithFormat:@"LEM Live Debug 3.1\n%@\n%@",LEMHeaderMenuReport(),LEMUIPickHistory()];
+    if(pickStatus)pickStatus.text=@"Đã sao chép";
+}
+- (void)move:(id)sender{pickToolbarTop=!pickToolbarTop;pickPlaceToolbar();}
+- (void)chatStart:(UIButton *)sender{if(sender.window&&sender==debugChatButton)pickStart(sender.window,YES);}
 - (void)pick:(UITapGestureRecognizer *)g{
     if(!pickArmed||g.state!=UIGestureRecognizerStateRecognized)return;
     UIWindow *w=g.view.window;if(!w){pickStop();return;}
     CGPoint pt=[g locationInView:w];
-    pickStop();
+    BOOL keep=pickChatSession||[MSGPPrefs.shared boolForKey:@"lem.debug.multiple"];
+    // Hide only during synchronous hit-testing, not during the interval between taps.
+    // The original app never receives the inspection tap.
+    pickOverlay.hidden=YES;
     UIView *hit=[w hitTest:pt withEvent:nil];
     NSMutableArray<NSString *> *lines=[NSMutableArray new];
     [lines addObject:[NSString stringWithFormat:@"Tap %.0f,%.0f | window %@ %.0fx%.0f",pt.x,pt.y,NSStringFromClass(w.class),w.bounds.size.width,w.bounds.size.height]];
@@ -430,36 +458,80 @@ static void collectNearby(UIView *v,UIWindow *w,CGPoint pt,NSUInteger depth,NSUI
     [pickHistory addObject:lastUIPick];if(pickHistory.count>8)[pickHistory removeObjectAtIndex:0];
     CGRect rect=hit?[hit convertRect:hit.bounds toView:w]:CGRectZero;
     if(near.count&&rect.size.width>w.bounds.size.width*.82)rect=[near.firstObject[@"rect"] CGRectValue];
+    if(keep){
+        pickOverlay.hidden=NO;
+        [pickOutline removeFromSuperview];
+        pickOutline=[[UIView alloc]initWithFrame:rect];pickOutline.layer.borderWidth=2;pickOutline.layer.borderColor=UIColor.systemPinkColor.CGColor;pickOutline.userInteractionEnabled=NO;
+        [pickOverlay insertSubview:pickOutline belowSubview:pickToolbar];
+        pickStatus.text=[NSString stringWithFormat:@"Mẫu %lu",(unsigned long)pickHistory.count];
+        return;
+    }
+    pickStop();
     UIView *outline=[[UIView alloc]initWithFrame:rect];outline.layer.borderWidth=2;outline.layer.borderColor=UIColor.systemPinkColor.CGColor;outline.userInteractionEnabled=NO;[w addSubview:outline];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.65*NSEC_PER_SEC)),dispatch_get_main_queue(),^{[outline removeFromSuperview];});
     UILabel *hint=[[UILabel alloc]initWithFrame:CGRectMake(16,MAX(w.safeAreaInsets.top+8,36),w.bounds.size.width-32,38)];
     hint.text=@"Đã nhận diện • mở LEM Mod để sao chép";hint.font=[UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];hint.textAlignment=NSTextAlignmentCenter;hint.backgroundColor=[UIColor.blackColor colorWithAlphaComponent:.85];hint.textColor=UIColor.whiteColor;hint.layer.cornerRadius=12;hint.clipsToBounds=YES;hint.userInteractionEnabled=NO;[w addSubview:hint];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(1.3*NSEC_PER_SEC)),dispatch_get_main_queue(),^{[hint removeFromSuperview];});
-    if([MSGPPrefs.shared boolForKey:@"lem.debug.multiple"])LEMArmUIPick();
+
 }
 @end
+static LEMUIPickTarget *pickTarget(void){static LEMUIPickTarget *target;if(!target)target=[LEMUIPickTarget new];return target;}
+static UIButton *pickAction(NSString *title,SEL action){
+    UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];[b setTitle:title forState:UIControlStateNormal];[b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    b.titleLabel.font=[UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    [b addTarget:pickTarget() action:action forControlEvents:UIControlEventTouchUpInside];return b;
+}
+static void pickStart(UIWindow *w,BOOL chat){
+    if(!w||!NSThread.isMainThread)return;
+    pickStop();NSUInteger generation=pickGeneration;pickChatSession=chat;pickToolbarTop=NO;
+    debugChatButton.hidden=YES;
+    UIView *overlay=[[UIView alloc]initWithFrame:w.bounds];overlay.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;overlay.backgroundColor=UIColor.clearColor;
+    UIView *canvas=[[UIView alloc]initWithFrame:overlay.bounds];canvas.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;canvas.backgroundColor=[UIColor colorWithWhite:0 alpha:.025];[overlay addSubview:canvas];
+    UITapGestureRecognizer *g=[[UITapGestureRecognizer alloc]initWithTarget:pickTarget() action:@selector(pick:)];[canvas addGestureRecognizer:g];
+    UIStackView *toolbar=[UIStackView new];toolbar.axis=UILayoutConstraintAxisHorizontal;toolbar.alignment=UIStackViewAlignmentFill;toolbar.distribution=UIStackViewDistributionFillEqually;
+    toolbar.backgroundColor=[UIColor.blackColor colorWithAlphaComponent:.92];toolbar.layer.cornerRadius=14;toolbar.clipsToBounds=YES;
+    UILabel *label=[UILabel new];label.text=@"Chạm UI";label.font=[UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];label.textColor=UIColor.whiteColor;label.textAlignment=NSTextAlignmentCenter;
+    [toolbar addArrangedSubview:label];[toolbar addArrangedSubview:pickAction(@"Sao chép",@selector(copy:))];[toolbar addArrangedSubview:pickAction(@"Đổi vị trí",@selector(move:))];[toolbar addArrangedSubview:pickAction(@"Xong",@selector(cancel:))];
+    [overlay addSubview:toolbar];pickOverlay=overlay;pickToolbar=toolbar;pickStatus=label;pickArmed=YES;[w addSubview:overlay];pickPlaceToolbar();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)((chat?120:45)*NSEC_PER_SEC)),dispatch_get_main_queue(),^{if(pickArmed&&generation==pickGeneration)pickStop();});
+}
 void LEMArmUIPick(void){
     if(!NSThread.isMainThread)return;
     pickStop();NSUInteger generation=pickGeneration;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.8*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
         if(generation!=pickGeneration)return;
         UIWindow *w=nil;for(UIWindow *candidate in lemWindows()){if(!w)w=candidate;if(candidate.isKeyWindow){w=candidate;break;}}
-        if(!w)return;
-        static LEMUIPickTarget *target;if(!target)target=[LEMUIPickTarget new];
-        UIView *overlay=[[UIView alloc]initWithFrame:w.bounds];overlay.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;overlay.backgroundColor=UIColor.clearColor;
-        UIView *canvas=[[UIView alloc]initWithFrame:overlay.bounds];canvas.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;canvas.backgroundColor=[UIColor colorWithWhite:0 alpha:.035];[overlay addSubview:canvas];
-        UITapGestureRecognizer *g=[[UITapGestureRecognizer alloc]initWithTarget:target action:@selector(pick:)];[canvas addGestureRecognizer:g];
-        CGFloat y=MAX(w.safeAreaInsets.top+8,36);
-        UILabel *label=[[UILabel alloc]initWithFrame:CGRectMake(12,y,w.bounds.size.width-100,44)];label.autoresizingMask=UIViewAutoresizingFlexibleWidth;label.text=[MSGPPrefs.shared boolForKey:@"lem.debug.multiple"]?@"Chạm nhiều điểm • Hủy để thoát":@"Chạm vào nút cần nhận diện";label.textAlignment=NSTextAlignmentCenter;label.font=[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];label.textColor=UIColor.whiteColor;label.backgroundColor=[UIColor.blackColor colorWithAlphaComponent:.85];label.layer.cornerRadius=12;label.clipsToBounds=YES;[overlay addSubview:label];
-        UIButton *cancel=[UIButton buttonWithType:UIButtonTypeSystem];cancel.frame=CGRectMake(w.bounds.size.width-80,y,68,44);cancel.autoresizingMask=UIViewAutoresizingFlexibleLeftMargin;[cancel setTitle:@"Hủy" forState:UIControlStateNormal];[cancel setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];cancel.backgroundColor=[UIColor.systemRedColor colorWithAlphaComponent:.9];cancel.layer.cornerRadius=12;[cancel addTarget:target action:@selector(cancel:) forControlEvents:UIControlEventTouchUpInside];[overlay addSubview:cancel];
-        pickOverlay=overlay;pickArmed=YES;[w addSubview:overlay];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,20*NSEC_PER_SEC),dispatch_get_main_queue(),^{if(pickArmed&&generation==pickGeneration)pickStop();});
+        if(w)pickStart(w,NO);
     });
+}
+void LEMChatDebugRestore(UIViewController *vc){
+    if(vc!=debugChatOwner)return;
+    if(pickChatSession)pickStop();
+    [debugChatButton removeFromSuperview];debugChatButton=nil;debugChatOwner=nil;
+}
+void LEMChatDebugApply(UIViewController *vc){
+    if(!NSThread.isMainThread||!vc.viewIfLoaded.window)return;
+    if(![MSGPPrefs.shared boolForKey:ChatDebugKey]||!chatHeaderVisible(vc)){
+        if(debugChatOwner==vc)LEMChatDebugRestore(vc);return;
+    }
+    if(debugChatOwner!=vc){if(debugChatOwner)LEMChatDebugRestore(debugChatOwner);debugChatOwner=vc;}
+    UIView *host=vc.view;
+    if(!debugChatButton){
+        UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];
+        [b setImage:[UIImage systemImageNamed:@"scope"] forState:UIControlStateNormal];b.tintColor=UIColor.whiteColor;
+        b.backgroundColor=[UIColor.systemPinkColor colorWithAlphaComponent:.88];b.layer.cornerRadius=17;
+        b.accessibilityLabel=@"Nhận diện giao diện LEM";b.accessibilityHint=@"Chạm để chọn vị trí lỗi trong chat";
+        [b addTarget:pickTarget() action:@selector(chatStart:) forControlEvents:UIControlEventTouchUpInside];debugChatButton=b;
+        [host addSubview:b];
+    }
+    debugChatButton.frame=CGRectMake(MAX(0,host.bounds.size.width-42),MAX(100,host.bounds.size.height*.43),34,34);
+    debugChatButton.hidden=pickArmed;
+    // Leave privacy covers and native modals above this button; do not reorder the host's views.
 }
 void LEMClearUIPick(void){pickStop();lastUIPick=nil;[pickHistory removeAllObjects];}
 NSString *LEMUIPickHistory(void){return pickHistory.count? [pickHistory componentsJoinedByString:@"\n\n--- Mẫu tiếp theo ---\n"]: @"Chưa có mẫu chạm";}
 NSString *LEMUIPickReport(void){
-    return [NSString stringWithFormat:@"Ẩn Ảnh tức thì: %@ | active %lu | classes %@\nChạm UI: %@ | mẫu %lu\n%@",[MSGPPrefs.shared boolForKey:LEMHideInstantKey]?@"ON":@"OFF",(unsigned long)instantHidden.count,[[instantSeen array] componentsJoinedByString:@", "]?:@"",pickArmed?@"armed":@"idle",(unsigned long)pickHistory.count,lastUIPick?:@"Chưa có mẫu chạm"];
+    return [NSString stringWithFormat:@"Ẩn Ảnh tức thì: %@ | active %lu | classes %@\nChạm UI: %@ | nút chat %@ | mẫu %lu\n%@",[MSGPPrefs.shared boolForKey:LEMHideInstantKey]?@"ON":@"OFF",(unsigned long)instantHidden.count,[[instantSeen array] componentsJoinedByString:@", "]?:@"",pickArmed?@"armed":@"idle",[MSGPPrefs.shared boolForKey:ChatDebugKey]?@"ON":@"OFF",(unsigned long)pickHistory.count,lastUIPick?:@"Chưa có mẫu chạm"];
 }
 __attribute__((constructor)) static void LEMInspectorBoot(void){
     dispatch_async(dispatch_get_main_queue(),^{
@@ -469,7 +541,7 @@ __attribute__((constructor)) static void LEMInspectorBoot(void){
             for(UIWindow *w in lemWindows())for(UIView *child in w.subviews)if(instantClass(child))instantApply(child);
         }];
         [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
-        [NSNotificationCenter.defaultCenter addObserverForName:MSGPSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){instantRefresh();}];
+        [NSNotificationCenter.defaultCenter addObserverForName:MSGPSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){instantRefresh();if(debugChatOwner)LEMChatDebugApply(debugChatOwner);}];
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){instantRefresh();}];
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){pickStop();}];
     });
