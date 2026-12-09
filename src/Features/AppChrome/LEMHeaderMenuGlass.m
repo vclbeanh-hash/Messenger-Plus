@@ -124,6 +124,10 @@ static BOOL chatHeaderVisible(UIViewController *vc){
     return YES;
 }
 static CGRect hr(UIView *v,UIWindow *w){return [v convertRect:v.bounds toView:w];}
+static UIView *chatNamedAncestor(UIView *v,NSString *name){
+    for(UIView *p=v;p;p=p.superview){NSString *n=NSStringFromClass(p.class);if([n isEqualToString:name]||[n hasSuffix:[@"." stringByAppendingString:name]])return p;}
+    return nil;
+}
 static void chatHeaderCollect(UIView *v,UIWindow *w,CGRect band,NSMutableArray<UIView *> *buttons,NSMutableArray<UIView *> *titles,NSMutableArray<UIView *> *avatars,NSMutableOrderedSet<NSString *> *probe,NSUInteger depth,NSUInteger *budget){
     if(!v||!*budget||depth>24||v.hidden||v.alpha<.03||[v isKindOfClass:UIVisualEffectView.class])return;
     (*budget)--;
@@ -132,16 +136,18 @@ static void chatHeaderCollect(UIView *v,UIWindow *w,CGRect band,NSMutableArray<U
     BOOL compact=f.size.width>=16&&f.size.width<=64&&f.size.height>=18&&f.size.height<=64;
     BOOL inBand=CGRectGetMidY(f)>=CGRectGetMinY(band)&&CGRectGetMidY(f)<=CGRectGetMaxY(band);
     NSString *n=NSStringFromClass(v.class),*lower=n.lowercaseString;
-    BOOL control=[v isKindOfClass:UIControl.class]||((v.accessibilityTraits&UIAccessibilityTraitButton)!=0&&v.isAccessibilityElement)||[lower hasSuffix:@"button"];
-    BOOL right=CGRectGetMidX(f)>sw*.71;
+    BOOL isCall=[n isEqualToString:@"LSRTCCallButton"]||[n hasSuffix:@".LSRTCCallButton"];
+    UIView *callGroup=isCall?chatNamedAncestor(v.superview,@"LSRTCNavigationBarCallButtonsView"):nil;
+    UIView *titleGroup=chatNamedAncestor(v,@"MSGNavigationThreadViewTitleView");
     if(inBand&&f.size.height>=14&&f.size.height<=76&&f.size.width>=16&&f.size.width<=sw*.75&&probe.count<32){
         [probe addObject:[NSString stringWithFormat:@"%@ %.0f,%.0f %.0fx%.0f",n,f.origin.x,f.origin.y,f.size.width,f.size.height]];
     }
-    if(inBand&&right&&compact&&control&&v.userInteractionEnabled){[buttons addObject:v];return;}
-    if(inBand&&CGRectGetMinX(f)>=sw*.13&&CGRectGetMinX(f)<sw*.49&&CGRectGetMaxX(f)<sw*.77&&f.size.width>=28&&f.size.height>=15&&f.size.height<=55&&([v isKindOfClass:UILabel.class]||[lower hasSuffix:@"label"])){
+    // Only verified RTC buttons, not commerce or other right-hand actions.
+    if(inBand&&compact&&isCall&&callGroup&&titleGroup&&v.userInteractionEnabled){[buttons addObject:v];return;}
+    if(titleGroup&&inBand&&CGRectGetMinX(f)>=sw*.13&&CGRectGetMinX(f)<sw*.49&&CGRectGetMaxX(f)<sw*.77&&f.size.width>=28&&f.size.height>=15&&f.size.height<=55&&([v isKindOfClass:UILabel.class]||[lower hasSuffix:@"label"])){
         [titles addObject:v];return;
     }
-    if(inBand&&CGRectGetMidX(f)>sw*.08&&CGRectGetMidX(f)<sw*.25&&f.size.width>=25&&f.size.width<=55&&f.size.height>=25&&f.size.height<=55&&fabs(f.size.width-f.size.height)<10&&([lower containsString:@"avatar"]||[lower containsString:@"profilepicture"]||[v isKindOfClass:UIImageView.class])){
+    if(titleGroup&&inBand&&CGRectGetMidX(f)>sw*.08&&CGRectGetMidX(f)<sw*.25&&f.size.width>=25&&f.size.width<=55&&f.size.height>=25&&f.size.height<=55&&fabs(f.size.width-f.size.height)<10&&([lower containsString:@"avatar"]||[lower containsString:@"profilepicture"]||[v isKindOfClass:UIImageView.class])){
         [avatars addObject:v];return;
     }
     for(UIView *child in v.subviews)chatHeaderCollect(child,w,band,buttons,titles,avatars,probe,depth+1,budget);
@@ -193,8 +199,9 @@ static void applyHeaderInWindow(UIWindow *w,NSString *source){
         UIView *leftCall=nil,*rightCall=nil;CGFloat best=-1;
         for(UIView *a in buttons)for(UIView *b in buttons){
             CGRect x=hr(a,w),y=hr(b,w);CGFloat gap=CGRectGetMinX(y)-CGRectGetMaxX(x);
-            if(a==b||gap< -3||gap>35||fabs(CGRectGetMidY(x)-CGRectGetMidY(y))>10||CGRectGetMaxX(y)<sw-45)continue;
-            CGFloat score=CGRectGetMaxX(y)-fabs(gap-10)*.2;
+            UIView *group=chatNamedAncestor(a.superview,@"LSRTCNavigationBarCallButtonsView");
+            if(a==b||!group||group!=chatNamedAncestor(b.superview,@"LSRTCNavigationBarCallButtonsView")||gap< -3||gap>35||fabs(CGRectGetMidY(x)-CGRectGetMidY(y))>10)continue;
+            CGFloat score=100-fabs(gap-8)*.2;
             if(score>best){best=score;leftCall=a;rightCall=b;}
         }
         UIView *title=nil,*avatar=nil;best=-1;
@@ -203,7 +210,7 @@ static void applyHeaderInWindow(UIWindow *w,NSString *source){
             CGFloat mid=CGRectGetMidY(hr(leftCall,w)),limit=CGRectGetMinX(hr(leftCall,w));
             for(UIView *a in avatars)for(UIView *b in titles){
                 CGRect x=hr(a,w),y=hr(b,w);CGFloat gap=CGRectGetMinX(y)-CGRectGetMaxX(x);
-                if(gap< -3||gap>28||CGRectGetMaxX(y)>limit-8||fabs(CGRectGetMidY(x)-mid)>13||fabs(CGRectGetMidY(y)-mid)>19)continue;
+                if(chatNamedAncestor(a,@"MSGNavigationThreadViewTitleView")!=chatNamedAncestor(leftCall,@"MSGNavigationThreadViewTitleView")||chatNamedAncestor(b,@"MSGNavigationThreadViewTitleView")!=chatNamedAncestor(leftCall,@"MSGNavigationThreadViewTitleView")||gap< -3||gap>28||CGRectGetMaxX(y)>limit-8||fabs(CGRectGetMidY(x)-mid)>13||fabs(CGRectGetMidY(y)-mid)>19)continue;
                 CGFloat score=y.size.width-fabs(CGRectGetMidY(y)-mid)*2;
                 if(score>best){best=score;avatar=a;title=b;}
             }
@@ -212,7 +219,7 @@ static void applyHeaderInWindow(UIWindow *w,NSString *source){
         if(!t){[chatTitleFX removeFromSuperview];chatTitleFX=nil;}
         if(!c){[chatCallsFX removeFromSuperview];chatCallsFX=nil;}
         chatTitleCount=t?1:0;chatCallsCount=c?1:0;
-        chatHeaderProbe=[NSString stringWithFormat:@"Title %d | Calls %d | candidates title %lu avatar %lu buttons %lu | %@ | %@",t,c,(unsigned long)titles.count,(unsigned long)avatars.count,(unsigned long)buttons.count,source,[[probe array] componentsJoinedByString:@" | "]];
+        chatHeaderProbe=[NSString stringWithFormat:@"Title %d | Calls %d | RTC-only candidates title %lu avatar %lu buttons %lu | %@ | %@",t,c,(unsigned long)titles.count,(unsigned long)avatars.count,(unsigned long)buttons.count,source,[[probe array] componentsJoinedByString:@" | "]];
     }@finally{chatHeaderBusy=NO;}
 }
 void LEMChatHeaderApply(UIViewController *vc){
