@@ -1,0 +1,208 @@
+#import "LEMWallpaper.h"
+#import "MSGPPrefs.h"
+#import "MSGPlus.h"
+#import <PhotosUI/PhotosUI.h>
+#import <CoreImage/CoreImage.h>
+#import <objc/runtime.h>
+
+static NSString *const KOn=@"lem.wallpaper.enabled", *const KOpacity=@"lem.wallpaper.opacity", *const KBlur=@"lem.wallpaper.blur", *const KDark=@"lem.wallpaper.dark";
+static char kFill,kWallpaper,kOldListFill;
+static NSHashTable<UIView *> *roots,*wordmarks,*cleared;
+static UIImage *cachedImage;
+static CGFloat cachedBlur=-1;
+static NSString *lastRoot=@"none";
+static NSUInteger lastLists=0;
+static BOOL updating=NO;
+
+static NSURL *imageURL(void) {
+    NSURL *base=[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL *dir=[base URLByAppendingPathComponent:@"LEMMod" isDirectory:YES];
+    [NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    return [dir URLByAppendingPathComponent:@"inbox.jpg"];
+}
+static double amount(NSString *key){return MAX(0,MIN(1,[MSGPPrefs.shared doubleForKey:key]));}
+static void restore(UIView *v,char *key){
+    id old=objc_getAssociatedObject(v,key);
+    if(!old)return;
+    if([v.backgroundColor isEqual:UIColor.clearColor])v.backgroundColor=old==NSNull.null?nil:old;
+    objc_setAssociatedObject(v,key,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static void clear(UIView *v,char *key){
+    if(!objc_getAssociatedObject(v,key))objc_setAssociatedObject(v,key,v.backgroundColor?:NSNull.null,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if(![v.backgroundColor isEqual:UIColor.clearColor])v.backgroundColor=UIColor.clearColor;
+    [cleared addObject:v];
+}
+static void restoreAll(void){
+    for(UIView *v in roots.allObjects){
+        [objc_getAssociatedObject(v,&kWallpaper) removeFromSuperview];
+        objc_setAssociatedObject(v,&kWallpaper,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        restore(v,&kFill);
+    }
+    for(UIView *v in cleared.allObjects){restore(v,&kFill);restore(v,&kOldListFill);}
+    [roots removeAllObjects];[cleared removeAllObjects];lastRoot=@"none";lastLists=0;
+}
+static UIImage *processedImage(void){
+    CGFloat blur=amount(KBlur);
+    if(cachedImage && fabs(cachedBlur-blur)<.001)return cachedImage;
+    UIImage *img=[UIImage imageWithContentsOfFile:imageURL().path];
+    if(!img)return nil;
+    cachedBlur=blur;
+    if(blur>.001 && img.CGImage){
+        CIImage *input=[CIImage imageWithCGImage:img.CGImage];
+        CIFilter *filter=[CIFilter filterWithName:@"CIGaussianBlur"];
+        [filter setValue:[input imageByClampingToExtent] forKey:kCIInputImageKey];
+        [filter setValue:@(blur*24) forKey:kCIInputRadiusKey];
+        CIImage *result=[filter.outputImage imageByCroppingToRect:input.extent];
+        static CIContext *ctx;static dispatch_once_t once;
+        dispatch_once(&once,^{ctx=[CIContext contextWithOptions:nil];});
+        CGImageRef cg=result?[ctx createCGImage:result fromRect:input.extent]:NULL;
+        if(cg){img=[UIImage imageWithCGImage:cg];CGImageRelease(cg);}
+    }
+    cachedImage=img;return img;
+}
+static BOOL inboxList(UIView *v,UIView *root){
+    if(![v isKindOfClass:UIScrollView.class])return NO;
+    CGRect r=[v convertRect:v.bounds toView:root];
+    if(r.size.width<root.bounds.size.width*.8 || r.size.height<root.bounds.size.height*.42)return NO;
+    for(UIView *p=v;p && p!=root;p=p.superview){
+        NSString *n=NSStringFromClass(p.class).lowercaseString;
+        if([n containsString:@"threadlist"]||[n containsString:@"inbox"]||[n containsString:@"chatlist"])return YES;
+    }
+    return NO;
+}
+static void findLists(UIView *root,UIView *v,NSMutableArray<UIView *> *lists,NSUInteger depth,NSUInteger *budget){
+    if(!*budget||depth>16||v.hidden||v.alpha<.01||[v isKindOfClass:UIVisualEffectView.class])return;
+    (*budget)--;
+    if(inboxList(v,root)){[lists addObject:v];return;}
+    for(UIView *c in v.subviews)findLists(root,c,lists,depth+1,budget);
+}
+static void clearList(UIView *list,UIView *root){
+    for(UIView *p=list;p && p!=root;p=p.superview)clear(p,&kOldListFill);
+    if([list isKindOfClass:UITableView.class]){
+        UITableView *t=(id)list;
+        if(t.backgroundView)clear(t.backgroundView,&kOldListFill);
+        for(UITableViewCell *cell in t.visibleCells){clear(cell,&kOldListFill);clear(cell.contentView,&kOldListFill);if(cell.backgroundView)clear(cell.backgroundView,&kOldListFill);}
+    }else if([list isKindOfClass:UICollectionView.class]){
+        UICollectionView *c=(id)list;
+        if(c.backgroundView)clear(c.backgroundView,&kOldListFill);
+        for(UICollectionViewCell *cell in c.visibleCells){clear(cell,&kOldListFill);clear(cell.contentView,&kOldListFill);if(cell.backgroundView)clear(cell.backgroundView,&kOldListFill);}
+    }
+}
+void LEMApplyInboxWallpaper(UIView *wordmark){
+    if(!NSThread.isMainThread||!wordmarks||updating)return;
+    if(wordmark.window)[wordmarks addObject:wordmark];
+    if(![MSGPPrefs.shared boolForKey:KOn]||!wordmark.window||wordmark.hidden){restoreAll();return;}
+    UIImage *img=processedImage();if(!img){restoreAll();return;}
+    UIView *root=nil;NSMutableArray<UIView *> *lists=nil;
+    for(UIView *p=wordmark.superview;p&&p!=wordmark.window;p=p.superview){
+        if(p.bounds.size.width<wordmark.window.bounds.size.width*.85||p.bounds.size.height<wordmark.window.bounds.size.height*.60)continue;
+        NSMutableArray *hits=[NSMutableArray array];NSUInteger budget=1800;findLists(p,p,hits,0,&budget);
+        if(hits.count){root=p;lists=hits;break;}
+    }
+    if(!root){restoreAll();lastRoot=@"inbox list not recognized";return;}
+    updating=YES;
+    for(UIView *old in roots.allObjects)if(old!=root){restoreAll();break;}
+    UIView *container=objc_getAssociatedObject(root,&kWallpaper);
+    if(!container){
+        container=[[UIView alloc]initWithFrame:root.bounds];container.userInteractionEnabled=NO;container.accessibilityElementsHidden=YES;
+        container.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+        container.clipsToBounds=YES;
+        UIImageView *image=[[UIImageView alloc]initWithFrame:container.bounds];image.tag=1;image.contentMode=UIViewContentModeScaleAspectFill;image.clipsToBounds=YES;
+        image.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+        [container addSubview:image];
+        UIView *shade=[[UIView alloc]initWithFrame:container.bounds];shade.tag=2;shade.autoresizingMask=image.autoresizingMask;shade.backgroundColor=UIColor.blackColor;
+        [container addSubview:shade];
+        objc_setAssociatedObject(root,&kWallpaper,container,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [root insertSubview:container atIndex:0];[roots addObject:root];
+    }
+    container.frame=root.bounds;container.backgroundColor=UIColor.blackColor;
+    UIImageView *image=(id)[container viewWithTag:1];image.image=img;image.alpha=amount(KOpacity);
+    [container viewWithTag:2].alpha=amount(KDark);
+    clear(root,&kFill);
+    // Only clear the known inbox list and the path from header to its container.
+    for(UIView *p=wordmark.superview;p&&p!=root;p=p.superview)clear(p,&kOldListFill);
+    for(UIView *list in lists)clearList(list,root);
+    lastRoot=NSStringFromClass(root.class);lastLists=lists.count;
+    updating=NO;
+}
+NSString *LEMWallpaperReport(void){
+    return [NSString stringWithFormat:@"Ảnh nền: %@ | ảnh %@ | opacity %.0f%% | blur %.0f%% | tối %.0f%%\nInbox host: %@ | danh sách %lu | view nền %lu",
+       [MSGPPrefs.shared boolForKey:KOn]?@"ON":@"OFF",[NSFileManager.defaultManager fileExistsAtPath:imageURL().path]?@"có":@"không",amount(KOpacity)*100,amount(KBlur)*100,amount(KDark)*100,lastRoot,(unsigned long)lastLists,(unsigned long)roots.count];
+}
+static void refresh(void){
+    for(UIView *w in wordmarks.allObjects)if(w.window){LEMApplyInboxWallpaper(w);return;}
+    restoreAll();
+}
+__attribute__((constructor)) static void boot(void){
+    dispatch_async(dispatch_get_main_queue(), ^{
+        roots=[NSHashTable weakObjectsHashTable];wordmarks=[NSHashTable weakObjectsHashTable];cleared=[NSHashTable weakObjectsHashTable];
+        [NSNotificationCenter.defaultCenter addObserverForName:MSGPSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){refresh();}];
+    });
+}
+
+@interface LEMWallpaperController : UIViewController <PHPickerViewControllerDelegate>
+@property(nonatomic,strong) UIImageView *preview;
+@property(nonatomic,strong) UIView *shade;
+@property(nonatomic,strong) UISwitch *toggle;
+@property(nonatomic,strong) UIStackView *stack;
+@end
+@implementation LEMWallpaperController
+- (void)viewDidLoad{
+    [super viewDidLoad];self.title=@"Ảnh nền Messenger";self.view.backgroundColor=UIColor.systemBackgroundColor;
+    UIScrollView *scroll=[UIScrollView new];scroll.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:scroll];
+    self.stack=[[UIStackView alloc]init];self.stack.axis=UILayoutConstraintAxisVertical;self.stack.spacing=14;self.stack.translatesAutoresizingMaskIntoConstraints=NO;[scroll addSubview:self.stack];
+    UILayoutGuide *safe=self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[[scroll.topAnchor constraintEqualToAnchor:safe.topAnchor],[scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],[scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],[scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
+       [self.stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:18],[self.stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-18],[self.stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:20],[self.stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-20],[self.stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-40]]];
+    UILabel *title=[UILabel new];title.text=@"Bật ảnh nền riêng";title.font=[UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+    self.toggle=[UISwitch new];self.toggle.on=[MSGPPrefs.shared boolForKey:KOn];[self.toggle addTarget:self action:@selector(toggleChanged:) forControlEvents:UIControlEventValueChanged];
+    UIStackView *row=[[UIStackView alloc]initWithArrangedSubviews:@[title,self.toggle]];row.axis=UILayoutConstraintAxisHorizontal;row.alignment=UIStackViewAlignmentCenter;[self.stack addArrangedSubview:row];
+    UIView *frame=[UIView new];frame.backgroundColor=UIColor.blackColor;frame.layer.cornerRadius=20;frame.clipsToBounds=YES;[frame.heightAnchor constraintEqualToConstant:260].active=YES;
+    self.preview=[[UIImageView alloc]init];self.preview.contentMode=UIViewContentModeScaleAspectFill;self.preview.clipsToBounds=YES;self.preview.translatesAutoresizingMaskIntoConstraints=NO;[frame addSubview:self.preview];
+    self.shade=[UIView new];self.shade.backgroundColor=UIColor.blackColor;self.shade.userInteractionEnabled=NO;self.shade.translatesAutoresizingMaskIntoConstraints=NO;[frame addSubview:self.shade];
+    for(UIView *v in @[self.preview,self.shade])[NSLayoutConstraint activateConstraints:@[[v.topAnchor constraintEqualToAnchor:frame.topAnchor],[v.bottomAnchor constraintEqualToAnchor:frame.bottomAnchor],[v.leadingAnchor constraintEqualToAnchor:frame.leadingAnchor],[v.trailingAnchor constraintEqualToAnchor:frame.trailingAnchor]]];
+    [self.stack addArrangedSubview:frame];
+    [self addButton:@"Chọn ảnh từ thư viện" action:@selector(choose)];
+    [self addSlider:@"Độ hiển thị ảnh" key:KOpacity tag:1];[self addSlider:@"Độ làm mờ" key:KBlur tag:2];[self addSlider:@"Độ tối ảnh nền" key:KDark tag:3];
+    [self addButton:@"Xóa ảnh và trở về nền gốc" action:@selector(resetImage)];
+    UILabel *foot=[UILabel new];foot.text=@"Ảnh chỉ lưu trong ứng dụng trên máy. Bản thử nghiệm áp dụng cho danh sách tin nhắn, không thay ảnh nền từng cuộc chat.";foot.numberOfLines=0;foot.textColor=UIColor.secondaryLabelColor;foot.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];[self.stack addArrangedSubview:foot];
+    [self updatePreview];
+}
+- (void)addButton:(NSString *)title action:(SEL)action{
+    UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];[b setTitle:title forState:UIControlStateNormal];[b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];[b.heightAnchor constraintGreaterThanOrEqualToConstant:44].active=YES;[self.stack addArrangedSubview:b];
+}
+- (void)addSlider:(NSString *)title key:(NSString *)key tag:(NSInteger)tag{
+    UILabel *l=[UILabel new];l.text=title;[self.stack addArrangedSubview:l];
+    UISlider *s=[UISlider new];s.minimumValue=0;s.maximumValue=1;s.value=amount(key);s.tag=tag;
+    [s addTarget:self action:@selector(sliderPreview:) forControlEvents:UIControlEventValueChanged];
+    [s addTarget:self action:@selector(sliderCommit:) forControlEvents:UIControlEventTouchUpInside|UIControlEventTouchUpOutside|UIControlEventTouchCancel];
+    [self.stack addArrangedSubview:s];
+}
+- (NSString *)keyForSlider:(UISlider *)s{return s.tag==1?KOpacity:s.tag==2?KBlur:KDark;}
+- (void)sliderPreview:(UISlider *)s{[MSGPPrefs.shared setDouble:s.value forKey:[self keyForSlider:s]];self.preview.alpha=amount(KOpacity);self.shade.alpha=amount(KDark);}
+- (void)sliderCommit:(UISlider *)s{[self sliderPreview:s];[MSGPPrefs.shared commit];[self updatePreview];}
+- (void)toggleChanged:(UISwitch *)s{[MSGPPrefs.shared setBool:s.on forKey:KOn];[MSGPPrefs.shared commit];}
+- (void)updatePreview{self.preview.image=processedImage();self.preview.alpha=amount(KOpacity);self.shade.alpha=amount(KDark);}
+- (void)choose{
+    PHPickerConfiguration *cfg=[[PHPickerConfiguration alloc]init];cfg.filter=PHPickerFilter.imagesFilter;cfg.selectionLimit=1;
+    PHPickerViewController *picker=[[PHPickerViewController alloc]initWithConfiguration:cfg];picker.delegate=self;[self presentViewController:picker animated:YES completion:nil];
+}
+- (void)picker:(PHPickerViewController *)picker didFinishPicking:(NSArray<PHPickerResult *> *)results{
+    [picker dismissViewControllerAnimated:YES completion:nil];NSItemProvider *provider=results.firstObject.itemProvider;
+    if(![provider canLoadObjectOfClass:UIImage.class])return;
+    [provider loadObjectOfClass:UIImage.class completionHandler:^(id<NSItemProviderReading> object,NSError *error){
+        if(![object isKindOfClass:UIImage.class])return;
+        UIImage *img=(UIImage *)object;CGFloat longest=MAX(img.size.width,img.size.height);if(longest<=0)return;
+        CGFloat scale=MIN(1,1440.0/longest);CGSize size=CGSizeMake(MAX(1,img.size.width*scale),MAX(1,img.size.height*scale));
+        UIGraphicsImageRendererFormat *fmt=[UIGraphicsImageRendererFormat defaultFormat];fmt.scale=1;fmt.opaque=YES;
+        UIImage *normalized=[[[UIGraphicsImageRenderer alloc]initWithSize:size format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *ctx){[img drawInRect:(CGRect){CGPointZero,size}];}];
+        NSData *data=UIImageJPEGRepresentation(normalized,.87);if(!data||![data writeToURL:imageURL() atomically:YES])return;
+        dispatch_async(dispatch_get_main_queue(), ^{cachedImage=nil;cachedBlur=-1;[MSGPPrefs.shared setBool:YES forKey:KOn];[MSGPPrefs.shared commit];self.toggle.on=YES;[self updatePreview];});
+    }];
+}
+- (void)resetImage{
+    [NSFileManager.defaultManager removeItemAtURL:imageURL() error:nil];cachedImage=nil;cachedBlur=-1;
+    [MSGPPrefs.shared setBool:NO forKey:KOn];[MSGPPrefs.shared commit];self.toggle.on=NO;[self updatePreview];
+}
+@end
+UIViewController *LEMWallpaperSettings(void){return [LEMWallpaperController new];}
