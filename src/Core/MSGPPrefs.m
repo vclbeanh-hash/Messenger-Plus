@@ -59,6 +59,7 @@ static NSString *const kSuiteName = @"com.shajon.msgplus";
         @"lem.chat.nativeGlass" : @YES,
         @"lem.instant.hide" : @NO,
         @"lem.glass.pure" : @NO,
+        @"lem.glass.chatHeader" : @YES,
         @"lem.glass.bubbleFill" : @0.56,
         @"lem.glass.inputFill" : @0.12,
         @"lem.glass.edge" : @0.0,
