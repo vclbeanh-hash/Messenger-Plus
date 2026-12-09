@@ -30,6 +30,9 @@ extern void LEMClearUIPick(void);
 extern NSString *LEMUIPickReport(void);
 extern NSString *LEMUIPickHistory(void);
 extern NSString *LEMPrivacyReport(void);
+extern NSString *LEMVoiceReport(void);
+extern void LEMVoiceChooseStyle(UIViewController *vc);
+extern void LEMVoiceInfo(UIViewController *vc);
 extern NSString *LEMChatWallpaperReport(void);
 extern NSString *LEMCleanReport(void);
 extern UIViewController *LEMGlassSettings(void);
@@ -84,6 +87,8 @@ static NSString *const kActionLEMUIPick = @"lemUIPick";
 static NSString *const kActionLEMUIClear = @"lemUIClear";
 static NSString *const kActionLEMExport = @"lemDebugExport";
 static NSString *const kActionLEMGlass = @"lemGlassPro";
+static NSString *const kActionLEMVoiceStyle = @"lemVoiceStyle";
+static NSString *const kActionLEMVoiceInfo = @"lemVoiceInfo";
 static NSString *const kActionLEMPrivacyReset = @"lemPrivacyReset";
 static NSString *const kLEMWordmarkText = @"lem.customWordmark";
 static NSString *const kLEMWordmarkColor = @"lem.customWordmarkColor";
@@ -742,6 +747,11 @@ static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
                 MSGPActionRow(kActionLEMWallpaper, @"Wallpaper Pro", @"Ảnh nền inbox, thu phóng và vị trí", @"photo.on.rectangle", NO),
                 MSGPSwitchRow(@"lem.wallpaper.chat", @"Ảnh nền riêng từng chat", @"Giữ ba ngón tay trong chat để chọn hoặc xóa ảnh", @"photo"),
             ]),
+            MSGPSection(@"Voice Effects Pro • ghi âm, dừng, bấm Play nghe hết rồi xác nhận gửi thử. Xử lý DSP trên máy, không phải AI neural.", @[
+                MSGPSwitchRow(@"lem.voice9.enabled", @"Voice Effects Pro", @"Thử đổi giọng và gửi qua voice gốc", @"mic"),
+                MSGPActionRow(kActionLEMVoiceStyle, @"Chọn kiểu giọng", @"Nữ, anime hoặc nam trầm", @"waveform", NO),
+                MSGPActionRow(kActionLEMVoiceInfo, @"Chẩn đoán Voice", @"Kiểm tra codec, render và đường gửi", @"doc.text.magnifyingglass", NO),
+            ]),
             MSGPSection(@"Clean Messenger • mở lại app nếu gợi ý chưa biến mất. Ẩn khay có thể để lại khoảng trống.", @[
                 MSGPSwitchRow(@"lem.clean.suggestions", @"Ẩn gợi ý kết bạn", @"Thử nghiệm nhận diện PYMK", @"person.crop.circle.badge.minus"),
                 MSGPSwitchRow(@"lem.clean.storyTray", @"Ẩn khay Story", @"Ẩn cả ghi chú trong khay", @"eye.slash"),
@@ -972,6 +982,10 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
         [self clearCache];
     } else if ([action isEqualToString:kActionCacheSchedule]) {
         [self presentCacheSchedulePicker];
+    } else if ([action isEqualToString:kActionLEMVoiceStyle]) {
+        LEMVoiceChooseStyle(self);
+    } else if ([action isEqualToString:kActionLEMVoiceInfo]) {
+        LEMVoiceInfo(self);
     } else if ([action isEqualToString:kActionLEMGlass]) {
         [self.navigationController pushViewController:LEMGlassSettings() animated:YES];
     } else if ([action isEqualToString:kActionLEMPrivacyReset]) {
@@ -1030,7 +1044,7 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
 }
 
 - (void)exportLEMDebug {
-    NSString *report=[NSString stringWithFormat:@"LEM UI Beta 8 • Debug\n%@\n%@\n%@\n%@\n%@\n%@\n%@",LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMChatWallpaperReport(),LEMCleanReport(),LEMPrivacyReport(),LEMUIPickHistory()];
+    NSString *report=[NSString stringWithFormat:@"LEM UI Beta 9 • Debug\n%@\n%@\n%@\n%@\n%@\n%@\n%@\n%@",LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMChatWallpaperReport(),LEMCleanReport(),LEMPrivacyReport(),LEMUIPickHistory(),LEMVoiceReport()];
     NSURL *url=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"LEM-Debug-%@.txt",NSUUID.UUID.UUIDString]]];
     if(![report writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil])return;
     UIActivityViewController *share=[[UIActivityViewController alloc]initWithActivityItems:@[url] applicationActivities:nil];
@@ -1041,7 +1055,7 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
 - (void)presentLEMDiagnostics {
     NSString *app = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?";
     NSString *build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?";
-    NSString *report = [NSString stringWithFormat:@"LEM Mod 1.0.2 • UI beta 8\nMessenger %@ (%@) | %@\n%@\n%@\n%@\n%@\n%@\n%@\n%@\nTên riêng: %@ | màu riêng: %@",
+    NSString *report = [NSString stringWithFormat:@"LEM Mod 1.0.2 • UI beta 9\nMessenger %@ (%@) | %@\n%@\n%@\n%@\n%@\n%@\n%@\n%@\nTên riêng: %@ | màu riêng: %@",
        app,build,NSProcessInfo.processInfo.operatingSystemVersionString,LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMChatWallpaperReport(),LEMUIPickReport(),LEMCleanReport(),LEMPrivacyReport(),
        [MSGPPrefs.shared stringForKey:kLEMWordmarkText].length?@"ON":@"OFF",
        [MSGPPrefs.shared stringForKey:kLEMWordmarkColor].length?@"ON":@"OFF"];
