@@ -68,6 +68,7 @@ static void installRecallMarker(void){
     recallHookInstalled=installRecallMethod(c,@selector(layoutSubviews),^(UIView *v){decorateMarker(v);});
     if(recallHookInstalled)installRecallMethod(c,@selector(didMoveToWindow),^(UIView *v){if(v.window)[v setNeedsLayout];else restoreMarker(v);});
 }
+extern NSString *LEMRecallRendererReport(void);
 static NSString *markerStatus(void){
     return [NSString stringWithFormat:@"Marker hook: %@ | layouts %lu | visible candidates %lu | opacity %.0f%%\n%@",recallHookInstalled?@"YES":@"NO",(unsigned long)recallMarkerLayouts,(unsigned long)recallMarkers.count,recallOpacity()*100,[[recallViewProbes array] componentsJoinedByString:@"\n"]?:@""];
 }
@@ -91,7 +92,7 @@ __attribute__((constructor)) static void recallBoot(void){
     self.value=[UILabel new];self.value.text=[NSString stringWithFormat:@"Độ hiện marker: %.0f%%",recallOpacity()*100];[stack addArrangedSubview:self.value];
     UISlider *slider=[UISlider new];slider.minimumValue=.1;slider.maximumValue=1;slider.value=recallOpacity();
     [slider addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];[slider addTarget:self action:@selector(save:) forControlEvents:UIControlEventTouchUpInside|UIControlEventTouchUpOutside|UIControlEventTouchCancel];[stack addArrangedSubview:slider];
-    UILabel *hint=[UILabel new];hint.numberOfLines=0;hint.textColor=UIColor.secondaryLabelColor;hint.text=@"Chỉ trang trí dấu thu hồi có sẵn. Biểu tượng thùng rác chỉ hiện nếu không che nội dung khác. Chưa giữ lại nội dung tin nhắn.";[stack addArrangedSubview:hint];
+    UILabel *hint=[UILabel new];hint.numberOfLines=0;hint.textColor=UIColor.secondaryLabelColor;hint.text=@"Điều chỉnh độ hiện của tin thu hồi. Giữ tin văn bản cần bật công tắc riêng; chỉ RAM trong phiên đang mở.";[stack addArrangedSubview:hint];
 }
 - (void)change:(UISlider *)s{self.value.text=[NSString stringWithFormat:@"Độ hiện marker: %.0f%%",s.value*100];}
 - (void)save:(UISlider *)s{[MSGPPrefs.shared setDouble:s.value forKey:RecallOpacityKey];[MSGPPrefs.shared commit];}
@@ -138,7 +139,7 @@ static void appendExactModelShape(NSMutableArray<NSString *> *lines){
 static NSString *recallInventory(void){
     unsigned count=0;Class *classes=objc_copyClassList(&count);
     if(!classes)return @"Không đọc được danh sách class.";
-    NSMutableArray<NSString *> *lines=[NSMutableArray arrayWithArray:@[@"LEM Anti-Unsend Lab • Beta 9.7.1",@"Chẩn đoán chỉ đọc • chưa chặn thu hồi",@"Chỉ class/selector/type; không đọc nội dung tin nhắn.",[NSString stringWithFormat:@"Messenger %@ | %@",[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]?:@"?",NSProcessInfo.processInfo.operatingSystemVersionString]]];
+    NSMutableArray<NSString *> *lines=[NSMutableArray arrayWithArray:@[@"LEM Anti-Unsend Lab • Beta 9.7.2",@"Chẩn đoán renderer • giữ tin văn bản RAM thử nghiệm",@"Chỉ class/selector/type; không đọc nội dung tin nhắn.",[NSString stringWithFormat:@"Messenger %@ | %@",[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]?:@"?",NSProcessInfo.processInfo.operatingSystemVersionString]]];
     NSUInteger checked=0,matched=0,total=0;
     for(unsigned i=0;i<count;i++){
         Class c=classes[i];NSString *name=NSStringFromClass(c);
@@ -173,10 +174,10 @@ void LEMRecallLab(UIViewController *vc){
             NSString *inventory=recallInventory();
             dispatch_async(dispatch_get_main_queue(),^{
                 if(vc.presentedViewController!=progress)return;
-                NSString *report=[NSString stringWithFormat:@"%@\n\nMARKER\n%@",inventory,markerStatus()];
+                NSString *report=[NSString stringWithFormat:@"%@\n\nMARKER\n%@\n\nRENDERER\n%@",inventory,markerStatus(),LEMRecallRendererReport()];
                 [progress dismissViewControllerAnimated:YES completion:^{
                     if(!vc.viewIfLoaded.window||vc.presentedViewController)return;
-                    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Chẩn đoán thu hồi" message:@"Đã quét runtime. Bấm sao chép và gửi báo cáo. Đây là bước xác minh, chưa có chức năng chống thu hồi." preferredStyle:UIAlertControllerStyleAlert];
+                    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Chẩn đoán thu hồi" message:@"Đã quét runtime. Bấm sao chép và gửi báo cáo. Báo cáo chỉ chứa tên class, chữ ký hàm và số đếm." preferredStyle:UIAlertControllerStyleAlert];
                     [a addAction:[UIAlertAction actionWithTitle:@"Sao chép báo cáo" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){UIPasteboard.generalPasteboard.string=report;}]];
                     [a addAction:[UIAlertAction actionWithTitle:@"Xuất TXT" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
                         NSURL *url=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"LEM-RecallLab-%@.txt",NSUUID.UUID.UUIDString]]];
