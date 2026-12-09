@@ -3,6 +3,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <math.h>
+#import <CommonCrypto/CommonDigest.h>
 #import <opus.h>
 #import "MSGPPrefs.h"
 static BOOL exactMethod(Method m,unsigned argc,char ret,const char *args){
@@ -32,6 +33,8 @@ static NSInteger nvStyle(void){NSInteger n=(NSInteger)[MSGPPrefs.shared doubleFo
 static NSString *nvEffectState=@"Chưa thử";
 static NSString *nvRenderState=@"Chưa xuất",*nvSendState=@"Chưa gửi";
 static NSString *nvContainerState=@"Chưa nhận dạng";
+static NSString *nvGateState=@"Chưa kiểm tra",*nvResetState=@"Chưa reset";
+static IMP nvNativeSend;
 static NSUInteger nvRenderAttempts,nvRenderErrors;
 static BOOL nvPlayReady,nvSendReady;
 static NSUInteger nvRendered,nvListened,nvHandedOff,nvBlocked;
@@ -47,14 +50,17 @@ static void nvAlert(UIViewController *vc,NSString *title,NSString *msg){
 @property(nonatomic,strong) AVAudioPlayer *player;
 @property(nonatomic,assign) BOOL rendering,heard,submitted,cancelled;
 @property(nonatomic,weak) UIAlertController *progress;
+@property(nonatomic,weak) UIAlertAction *sendAction;
 @property(nonatomic,assign) NSInteger style;
 @end
 @implementation LEMVoice29State
 - (void)audioPlayerDidFinishPlaying:(AVAudioPlayer *)p successfully:(BOOL)ok{
  if(p!=self.player||self.cancelled||self.submitted)return;
- self.heard=ok;
+ __weak LEMVoice29State *weakSelf=self;
+ dispatch_async(dispatch_get_main_queue(),^{LEMVoice29State *st=weakSelf;if(!st||p!=st.player||st.cancelled||st.submitted)return;
+ st.heard=ok;st.sendAction.enabled=ok;
  if(ok){nvListened++;nvEffectState=@"Đã nghe hết file giọng đã chỉnh";}
- else nvEffectState=@"Nghe thử bị gián đoạn";
+ else nvEffectState=@"Nghe thử bị gián đoạn";});
 }
 - (void)dealloc{
  [self.player stop];
@@ -82,8 +88,11 @@ static NSURL *nvOwnRecordingURL(id obj){
 static NSDictionary *nvFingerprint(NSURL *url){
  if(!url)return nil;
  NSDictionary *a=[NSFileManager.defaultManager attributesOfItemAtPath:url.path error:nil];
- if(!a[NSFileSize]||!a[NSFileModificationDate])return nil;
- return @{@"size":a[NSFileSize],@"modified":a[NSFileModificationDate]};
+ if(!a[NSFileSize]||[a[NSFileSize] unsignedLongLongValue]==0||[a[NSFileSize] unsignedLongLongValue]>25*1024*1024)return nil;
+ NSData *bytes=[NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:nil];
+ if(!bytes.length||bytes.length>25*1024*1024||bytes.length!=[a[NSFileSize] unsignedLongLongValue])return nil;
+ unsigned char hash[CC_SHA256_DIGEST_LENGTH];CC_SHA256(bytes.bytes,(CC_LONG)bytes.length,hash);
+ return @{@"size":@(bytes.length),@"digest":[NSData dataWithBytes:hash length:sizeof(hash)]};
 }
 static BOOL nvStopped(id obj){
  Class c=NSClassFromString(@"MSGVoiceClipRecordingControlsViewController");
@@ -93,9 +102,28 @@ static BOOL nvStopped(id obj){
  SEL sel=NSSelectorFromString(@"isRecording");
  return recorder&&LEMSignature(recorder,sel,0,'B',"")&&!((BOOL(*)(id,SEL))objc_msgSend)(recorder,sel);
 }
-static BOOL nvSame(id vc,LEMVoice29State *st){
- return st&&!st.cancelled&&nvStopped(vc)&&[nvOwnRecordingURL(vc) isEqual:st.source]&&[nvFingerprint(st.source) isEqual:st.fingerprint];
+static NSString *nvSourceGate(id vc,LEMVoice29State *st){
+ if(!st)return @"NO_STATE";
+ if(st.cancelled)return @"CANCELLED";
+ if(!nvStopped(vc))return @"RECORDER_NOT_STOPPED_OR_UNAVAILABLE";
+ NSURL *current=nvOwnRecordingURL(vc);if(!current)return @"SOURCE_URL_UNAVAILABLE";
+ if(![current isEqual:st.source])return @"SOURCE_URL_CHANGED";
+ if(![nvFingerprint(current) isEqual:st.fingerprint])return @"SOURCE_BYTES_CHANGED";
+ return nil;
 }
+static BOOL nvSame(id vc,LEMVoice29State *st){return nvSourceGate(vc,st)==nil;}
+static NSString *nvSendGate(id vc,LEMVoice29State *st){
+ NSString *why=nvSourceGate(vc,st);if(why)return why;
+ if(st.submitted)return @"ALREADY_SUBMITTED";
+ if(st.rendering)return @"RENDERING";
+ if(!st.output||!st.outputFingerprint)return @"OUTPUT_MISSING";
+ if(!st.heard)return @"PREVIEW_NOT_FINISHED";
+ if(st.style!=nvStyle())return @"STYLE_CHANGED";
+ if(!nvURLIvar(vc))return @"URL_IVAR_MISSING";
+ if(![nvFingerprint(st.output) isEqual:st.outputFingerprint])return @"OUTPUT_BYTES_CHANGED";
+ return nil;
+}
+static void nvConfirmSend(id obj,SEL sel,IMP prior);
 static void nvStop(id vc){
  LEMVoice29State *p=objc_getAssociatedObject(vc,&nvEngineKey);
  [p.player stop];p.player=nil;p.cancelled=YES;
@@ -256,7 +284,16 @@ static void nvPlayRendered(UIViewController *vc,LEMVoice29State *st){
  __weak LEMVoice29State *w=st;
  UIAlertController *a=[UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"Nghe bản đã chỉnh • %@",nvStyleNames()[st.style]] message:@"Đây là file đã xử lý, không phải hiệu ứng phát tạm. Hãy nghe hết, sau đó bấm gửi. Khi thử, báo người nhận đây là giọng đã chỉnh." preferredStyle:UIAlertControllerStyleAlert];
  [a addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
- [a addAction:[UIAlertAction actionWithTitle:@"Dừng nghe" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[w.player stop];w.heard=NO;}]];
+ [a addAction:[UIAlertAction actionWithTitle:@"Dừng nghe" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[w.player stop];w.heard=NO;w.sendAction.enabled=NO;}]];
+ __weak UIViewController *owner=vc;
+ __weak UIAlertController *preview=a;
+ UIAlertAction *sendAction=[UIAlertAction actionWithTitle:@"Gửi voice đã nghe" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
+   UIViewController *v=owner;LEMVoice29State *state=w;
+   if(!v||!state||objc_getAssociatedObject(v,&nvEngineKey)!=state||!state.heard||!nvNativeSend)return;
+   void (^confirm)(void)=^{if(v.viewIfLoaded.window&&!v.presentedViewController&&objc_getAssociatedObject(v,&nvEngineKey)==state)nvConfirmSend(v,NSSelectorFromString(@"_HandleSend"),nvNativeSend);};
+   if(v.presentedViewController==preview)[v dismissViewControllerAnimated:YES completion:confirm];else dispatch_async(dispatch_get_main_queue(),confirm);
+ }];
+ sendAction.enabled=st.heard;st.sendAction=sendAction;[a addAction:sendAction];
  [vc presentViewController:a animated:YES completion:nil];
 }
 static void nvFinishRender(UIViewController *vc,LEMVoice29State *st,BOOL ok,NSString *failure){
@@ -318,15 +355,18 @@ static void nvConfirmSend(id obj,SEL sel,IMP prior){
  UIViewController *vc=obj;if(!NSThread.isMainThread||!vc.viewIfLoaded.window||vc.presentedViewController)return;
  LEMVoice29State *st=objc_getAssociatedObject(vc,&nvEngineKey);
  if(st.submitted)return;
- if(!nvSame(vc,st)||st.rendering||!st.output||!st.heard||st.style!=nvStyle()||!nvURLIvar(vc)||![nvFingerprint(st.output) isEqual:st.outputFingerprint]){
- nvBlocked++;nvSendState=@"Chặn gửi: chưa có file đã nghe hoặc bản ghi thay đổi";
- nvAlert(vc,@"Chưa gửi",@"Bấm Play để xuất file, nghe hết bản đã chỉnh rồi gửi lại. Không tự gửi giọng thật.");return;
+ NSString *failure=nvSendGate(vc,st);
+ nvGateState=failure?:@"PASS trước xác nhận";
+ if(failure){nvBlocked++;nvSendState=[@"Chặn gửi: " stringByAppendingString:failure];
+ nvAlert(vc,@"Chưa gửi",[NSString stringWithFormat:@"Điều kiện chưa đạt: %@. Không tự gửi giọng thật. Bấm Play lại nếu bản ghi thay đổi.",failure]);return;
  }
  UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Thử gửi voice đã chỉnh?" message:@"Sẽ đưa đúng file cùng định dạng đã nghe vào đường gửi Messenger gốc. Đây là bản thử nghiệm; chưa xác nhận người nhận nghe đúng. Chỉ thử trong chat của mình hoặc người biết đây là giọng đã chỉnh. Sóng âm giữ từ bản gốc." preferredStyle:UIAlertControllerStyleAlert];
  __weak UIViewController *w=vc;
  [a addAction:[UIAlertAction actionWithTitle:@"Gửi thử • đã báo người nhận" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){
  UIViewController *v=w;Ivar iv=nvURLIvar(v);
- if(!v.viewIfLoaded.window||![MSGPPrefs.shared boolForKey:NV]||objc_getAssociatedObject(v,&nvEngineKey)!=st||!nvSame(v,st)||!st.heard||st.style!=nvStyle()||st.submitted||!iv||![nvFingerprint(st.output) isEqual:st.outputFingerprint]){nvBlocked++;nvEffectState=@"Chặn gửi: điều kiện thay đổi";return;}
+ NSString *reason=(!v.viewIfLoaded.window?@"CONTROLLER_NOT_VISIBLE":(![MSGPPrefs.shared boolForKey:NV]?@"FEATURE_OFF":(objc_getAssociatedObject(v,&nvEngineKey)!=st?@"STATE_REPLACED":nvSendGate(v,st))));
+ nvGateState=reason?:@"PASS sau xác nhận";
+ if(reason||!iv){nvBlocked++;nvSendState=[@"Chặn sau xác nhận: " stringByAppendingString:reason?:@"URL_IVAR_MISSING"];return;}
  // Binary confirmed the native send completion reads _recordingUrl, _recordingDuration and _waveformAmplitudes.
  // Leave the replacement URL in the controller for the asynchronous native send; never overwrite original bytes.
  @try{
@@ -344,15 +384,15 @@ static void nvInstallPreview(void){
  SEL play=NSSelectorFromString(@"_HandlePlay"),send=NSSelectorFromString(@"_HandleSend");
  Method pm=c?class_getInstanceMethod(c,play):NULL,sm=c?class_getInstanceMethod(c,send):NULL;
  if(nvPlayReady||nvSendReady||!exactMethod(pm,0,'v',"")||!exactMethod(sm,0,'v',""))return;
- IMP originalSend=method_getImplementation(sm),originalPlay=method_getImplementation(pm);
+ IMP originalSend=method_getImplementation(sm),originalPlay=method_getImplementation(pm);nvNativeSend=originalSend;
  nvSendReady=installIMP(c,send,imp_implementationWithBlock(^(id obj){if([MSGPPrefs.shared boolForKey:NV]){if(nvPlayReady)nvConfirmSend(obj,send,originalSend);else nvAlert(obj,@"Voice chưa sẵn sàng",@"Không tự gửi giọng gốc. Tắt Voice Effects để trở về cách gửi thường.");return;}((void(*)(id,SEL))originalSend)(obj,send);}),sm);
  if(!nvSendReady)return;
  nvPlayReady=installIMP(c,play,imp_implementationWithBlock(^(id obj){if([MSGPPrefs.shared boolForKey:NV]&&nvSendReady){nvPreview(obj);return;}((void(*)(id,SEL))originalPlay)(obj,play);}),pm);
  SEL leave=@selector(viewWillDisappear:);Method lm=class_getInstanceMethod(c,leave);
- if(exactMethod(lm,1,'v',"B")){IMP old=method_getImplementation(lm);installIMP(c,leave,imp_implementationWithBlock(^(id obj,BOOL anim){if([obj isMovingFromParentViewController]||[obj isBeingDismissed]||[[obj navigationController] isBeingDismissed])nvStop(obj);((void(*)(id,SEL,BOOL))old)(obj,leave,anim);}),lm);}
+ if(exactMethod(lm,1,'v',"B")){IMP old=method_getImplementation(lm);installIMP(c,leave,imp_implementationWithBlock(^(id obj,BOOL anim){if([obj isMovingFromParentViewController]||[obj isBeingDismissed]||[[obj navigationController] isBeingDismissed]){nvResetState=@"viewWillDisappear: leaving";nvStop(obj);}((void(*)(id,SEL,BOOL))old)(obj,leave,anim);}),lm);}
  for(NSString *name in @[@"_HandleCancel",@"_HandleReset",@"_HandleAddRecording"]){
  SEL sel=NSSelectorFromString(name);Method m=class_getInstanceMethod(c,sel);if(!exactMethod(m,0,'v',""))continue;
- IMP old=method_getImplementation(m);installIMP(c,sel,imp_implementationWithBlock(^(id obj){nvStop(obj);((void(*)(id,SEL))old)(obj,sel);}),m);
+ IMP old=method_getImplementation(m);installIMP(c,sel,imp_implementationWithBlock(^(id obj){nvResetState=NSStringFromSelector(sel);nvStop(obj);((void(*)(id,SEL))old)(obj,sel);}),m);
  }
  // Delete only our stale temporary copies, not any Messenger recording.
  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
@@ -396,7 +436,7 @@ static void nvHook(NSString *className,NSString *methodName,NSString *label,BOOL
  if(installIMP(c,sel,replacement,m)&&method_getImplementation(class_getInstanceMethod(c,sel))==replacement){[nvInstalled addObject:label];nvCounts[label]=@0;nvReady=YES;}
 }
 NSString *LEMVoiceReport(void){
- NSMutableArray *lines=[NSMutableArray arrayWithArray:@[@"LEM Beta 9 • Voice Effects Pro", [NSString stringWithFormat:@"Chẩn đoán: %@",[MSGPPrefs.shared boolForKey:NV]?@"Bật":@"Tắt"],[NSString stringWithFormat:@"Hook cài: %lu",(unsigned long)nvInstalled.count]]];
+ NSMutableArray *lines=[NSMutableArray arrayWithArray:@[@"LEM Beta 9.1 • Voice Effects Pro", [NSString stringWithFormat:@"Chẩn đoán: %@",[MSGPPrefs.shared boolForKey:NV]?@"Bật":@"Tắt"],[NSString stringWithFormat:@"Hook cài: %lu",(unsigned long)nvInstalled.count]]];
  for(NSString *name in nvInstalled)[lines addObject:[NSString stringWithFormat:@"%@: %@",name,nvCounts[name]?:@0]];
  [lines addObject:[NSString stringWithFormat:@"Native Play: %@ • Native Send: %@",nvPlayReady?@"YES":@"NO",nvSendReady?@"YES":@"NO"]];
  [lines addObject:[@"Asset: " stringByAppendingString:nvAssetState]];
@@ -405,6 +445,8 @@ NSString *LEMVoiceReport(void){
  [lines addObject:[@"Xuất âm thanh: " stringByAppendingString:nvRenderState]];
  [lines addObject:[@"Vỏ file nguồn: " stringByAppendingString:nvContainerState]];
  [lines addObject:[@"Gửi: " stringByAppendingString:nvSendState]];
+ [lines addObject:[@"Send gate: " stringByAppendingString:nvGateState]];
+ [lines addObject:[@"Reset cuối: " stringByAppendingString:nvResetState]];
  [lines addObject:[NSString stringWithFormat:@"Lần xử lý: %lu • Lỗi: %lu",(unsigned long)nvRenderAttempts,(unsigned long)nvRenderErrors]];
  [lines addObject:[NSString stringWithFormat:@"Xuất audio: %lu • Nghe hết: %lu • Chuyển đường gửi: %lu • Chặn: %lu",(unsigned long)nvRendered,(unsigned long)nvListened,(unsigned long)nvHandedOff,(unsigned long)nvBlocked]];
  [lines addObject:@"Không ghi âm vào log. Chuyển đường gửi không chứng minh bên nhận đã nhận đúng."];
