@@ -67,6 +67,7 @@ static NSString *const kSuiteName = @"com.shajon.msgplus";
         @"lem.clean.storyTray" : @NO,
         @"lem.clean.notes" : @NO,
         @"lem.debug.multiple" : @NO,
+        @"lem.debug.inChat" : @NO,
         @"lem.privacy.chatGesture" : @NO,
         @"lem.privacy.snapshot" : @NO,
         @"lem.privacy.notificationPreview" : @NO,
