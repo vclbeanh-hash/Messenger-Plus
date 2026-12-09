@@ -104,6 +104,9 @@ static NSString *chatHeaderProbe=@"Chưa mở chat";
 static NSUInteger chatTitleCount,chatCallsCount;
 static NSTimeInterval chatHeaderLast;
 static BOOL chatHeaderBusy;
+static char kChatGlassStyle;
+static __weak UIView *titleAnchorA,*titleAnchorB,*callsAnchorA,*callsAnchorB;
+static CGFloat headerAmount(NSString *key){return MAX(0,MIN(1,[MSGPPrefs.shared doubleForKey:key]));}
 static __weak UIView *observedComposer;
 static __weak UIWindow *observedChatWindow;
 static NSString *composerProbe=@"Chưa nhận ô nhập";
@@ -111,6 +114,7 @@ static BOOL chatHeaderEnabled(void){return enabled()&&[MSGPPrefs.shared boolForK
 static void chatHeaderRemove(void){
     [chatTitleFX removeFromSuperview];chatTitleFX=nil;
     [chatCallsFX removeFromSuperview];chatCallsFX=nil;
+    titleAnchorA=nil;titleAnchorB=nil;callsAnchorA=nil;callsAnchorB=nil;
 }
 void LEMChatHeaderRestore(UIViewController *vc){
     if(vc!=chatHeaderOwner)return;
@@ -162,18 +166,43 @@ static UIView *chatBranch(UIView *v,UIView *host){
 }
 static BOOL hasOtherGlass(UIView *v,NSUInteger depth){
     if(!v||depth>3)return NO;
+    if(v==chatTitleFX||v==chatCallsFX)return NO;
     if([v isKindOfClass:UIVisualEffectView.class])return YES;
     for(UIView *c in v.subviews)if(hasOtherGlass(c,depth+1))return YES;
     return NO;
 }
+static void styleChatPill(UIVisualEffectView *fx,BOOL title){
+    CGFloat clarity=headerAmount(title?@"lem.glass.titleClarity":@"lem.glass.callsClarity");
+    if([MSGPPrefs.shared boolForKey:@"lem.glass.pure"])clarity=MAX(clarity,.92);
+    NSInteger style=0;
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000
+    if(@available(iOS 26.0,*))style=clarity>=.50?UIGlassEffectStyleClear:UIGlassEffectStyleRegular;
+#endif
+    NSNumber *previous=objc_getAssociatedObject(fx,&kChatGlassStyle);
+    if(!previous||previous.integerValue!=style){
+        Class c=NSClassFromString(@"UIGlassEffect");SEL sel=NSSelectorFromString(@"effectWithStyle:");
+        if([c respondsToSelector:sel]){id e=((id(*)(id,SEL,NSInteger))objc_msgSend)(c,sel,style);if([e isKindOfClass:UIVisualEffect.class]){fx.effect=e;objc_setAssociatedObject(fx,&kChatGlassStyle,@(style),OBJC_ASSOCIATION_RETAIN_NONATOMIC);}}
+    }
+    // Keep the actual native material at full alpha; adjust only the added tint and rim.
+    fx.alpha=1;fx.contentView.backgroundColor=[UIColor.whiteColor colorWithAlphaComponent:(1-clarity)*.22];
+    CGFloat edge=headerAmount(@"lem.glass.headerEdge");fx.layer.borderWidth=edge*.85;fx.layer.borderColor=[UIColor.whiteColor colorWithAlphaComponent:edge*.38].CGColor;
+}
 static BOOL placeChatPill(UIView *a,UIView *b,UIWindow *w,BOOL title){
     if(!a||!b)return NO;
     UIView *host=chatCommon(a,b);
-    if(!host||host==w||host.bounds.size.height>150||host.bounds.size.width<45)return NO;
+    // Use a non-stack ancestor so Messenger's arranged-subview layout never moves the glass.
+    UIView *scope=chatNamedAncestor(a,@"MSGNavigationThreadViewTitleView");
+    if(!scope||scope!=chatNamedAncestor(b,@"MSGNavigationThreadViewTitleView"))return NO;
+    while(host&&[host isKindOfClass:UIStackView.class]&&host!=scope)host=host.superview;
+    if(!title){UIView *group=chatNamedAncestor(a.superview,@"LSRTCNavigationBarCallButtonsView");if(group&&group.superview){UIView *p=group.superview;while(p&&[p isKindOfClass:UIStackView.class]&&p!=scope)p=p.superview;if(p&&(p==scope||[p isDescendantOfView:scope]))host=p;}}
+    if(!host||host==w||[host isKindOfClass:UIStackView.class]||host.bounds.size.height>150||host.bounds.size.width<45)return NO;
     for(UIView *p=host;p&&p!=w;p=p.superview)if([p isKindOfClass:UIVisualEffectView.class])return NO;
     UIView *branchA=chatBranch(a,host),*branchB=chatBranch(b,host);
-    if(!branchA||!branchB||branchA==branchB||hasOtherGlass(branchA,0)||hasOtherGlass(branchB,0))return NO;
-    CGRect f=CGRectIntersection(CGRectInset(CGRectUnion([a convertRect:a.bounds toView:host],[b convertRect:b.bounds toView:host]),title?-7:-6,-5),host.bounds);
+    if(!branchA||!branchB||hasOtherGlass(branchA,0)||hasOtherGlass(branchB,0))return NO;
+    CGRect content=CGRectUnion([a convertRect:a.bounds toView:host],[b convertRect:b.bounds toView:host]);
+    CGFloat h=MIN(44,host.bounds.size.height);
+    CGRect wanted=CGRectMake(CGRectGetMinX(content)-(title?7:5),CGRectGetMidY(content)-h*.5,content.size.width+(title?14:10),h);
+    CGRect f=CGRectIntersection(wanted,host.bounds);
     if(f.size.height<28||f.size.height>70||f.size.width<55||f.size.width>(title?w.bounds.size.width*.65:150))return NO;
     UIVisualEffectView *fx=title?chatTitleFX:chatCallsFX;
     if(fx&&fx.superview!=host){[fx removeFromSuperview];fx=nil;}
@@ -181,8 +210,10 @@ static BOOL placeChatPill(UIView *a,UIView *b,UIWindow *w,BOOL title){
     NSUInteger ia=[host.subviews indexOfObjectIdenticalTo:branchA],ib=[host.subviews indexOfObjectIdenticalTo:branchB];
     if(ia==NSNotFound||ib==NSNotFound)return NO;
     UIView *front=ia<ib?branchA:branchB;
-    if(fx.superview!=host)[host insertSubview:fx belowSubview:front];
-    fx.frame=f;fx.layer.cornerRadius=f.size.height*.5;
+    NSUInteger index=[host.subviews indexOfObjectIdenticalTo:fx];
+    if(fx.superview!=host||index==NSNotFound||index>=MIN(ia,ib))[host insertSubview:fx belowSubview:front];
+    [UIView performWithoutAnimation:^{if(!CGRectEqualToRect(fx.frame,f))fx.frame=f;fx.layer.cornerRadius=f.size.height*.5;styleChatPill(fx,title);}];
+    if(title){titleAnchorA=a;titleAnchorB=b;}else{callsAnchorA=a;callsAnchorB=b;}
     return YES;
 }
 static void applyHeaderInWindow(UIWindow *w,NSString *source){
@@ -215,11 +246,14 @@ static void applyHeaderInWindow(UIWindow *w,NSString *source){
                 if(score>best){best=score;avatar=a;title=b;}
             }
         }
+        // Retain exact anchors through brief layout transitions; never reuse detached views.
+        if(!avatar||!title){if(titleAnchorA.window==w&&titleAnchorB.window==w&&!titleAnchorA.hidden&&!titleAnchorB.hidden&&chatNamedAncestor(titleAnchorA,@"MSGNavigationThreadViewTitleView")){avatar=titleAnchorA;title=titleAnchorB;}}
+        if(!leftCall||!rightCall){if(callsAnchorA.window==w&&callsAnchorB.window==w&&!callsAnchorA.hidden&&!callsAnchorB.hidden&&chatNamedAncestor(callsAnchorA,@"MSGNavigationThreadViewTitleView")){leftCall=callsAnchorA;rightCall=callsAnchorB;}}
         BOOL t=placeChatPill(avatar,title,w,YES),c=placeChatPill(leftCall,rightCall,w,NO);
-        if(!t){[chatTitleFX removeFromSuperview];chatTitleFX=nil;}
-        if(!c){[chatCallsFX removeFromSuperview];chatCallsFX=nil;}
+        if(!t){[chatTitleFX removeFromSuperview];chatTitleFX=nil;titleAnchorA=nil;titleAnchorB=nil;}
+        if(!c){[chatCallsFX removeFromSuperview];chatCallsFX=nil;callsAnchorA=nil;callsAnchorB=nil;}
         chatTitleCount=t?1:0;chatCallsCount=c?1:0;
-        chatHeaderProbe=[NSString stringWithFormat:@"Title %d | Calls %d | RTC-only candidates title %lu avatar %lu buttons %lu | %@ | %@",t,c,(unsigned long)titles.count,(unsigned long)avatars.count,(unsigned long)buttons.count,source,[[probe array] componentsJoinedByString:@" | "]];
+        chatHeaderProbe=[NSString stringWithFormat:@"Title %d | Calls %d | RTC-only candidates title %lu avatar %lu buttons %lu | clarity %.0f/%.0f%% edge %.0f%% | %@ | %@",t,c,(unsigned long)titles.count,(unsigned long)avatars.count,(unsigned long)buttons.count,headerAmount(@"lem.glass.titleClarity")*100,headerAmount(@"lem.glass.callsClarity")*100,headerAmount(@"lem.glass.headerEdge")*100,source,[[probe array] componentsJoinedByString:@" | "]];
     }@finally{chatHeaderBusy=NO;}
 }
 void LEMChatHeaderApply(UIViewController *vc){
