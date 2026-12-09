@@ -187,7 +187,9 @@ static UIView *pickOverlay;
 static NSUInteger pickGeneration;
 static BOOL instantClass(UIView *v){
     NSString *n=NSStringFromClass(v.class);
-    return [n isEqualToString:@"MSGInstantsPileView"]||
+    return [n isEqualToString:@"MSGQuicksnapCornerPeek.MSGQuicksnapCornerPeekView"]||
+           [n isEqualToString:@"MSGQuicksnapCornerPeekView"]||
+           [n isEqualToString:@"MSGInstantsPileView"]||
            [n hasSuffix:@".MSGInstantsPileView"]||
            [n hasSuffix:@"MSGInstantsFabPileView"]||
            [n hasSuffix:@"MSGInstantsFabPileContainerView"]||
@@ -240,12 +242,17 @@ static void instantRefresh(void){
         for(UIView *v in instantHidden.allObjects)instantRestore(v);
         [instantHidden removeAllObjects];return;
     }
-    for(UIWindow *w in lemWindows()){NSUInteger budget=3000;instantScan(w,0,&budget);}
+    for(UIWindow *w in lemWindows()){
+        // Quicksnap is attached directly to LSAppWindow, outside the inbox tree.
+        for(UIView *child in w.subviews)if(instantClass(child))instantApply(child);
+        NSUInteger budget=3000;instantScan(w,0,&budget);
+    }
 }
 void LEMInstantRefreshFromInbox(UIView *wordmark){
     if(!NSThread.isMainThread||!wordmark.window||![MSGPPrefs.shared boolForKey:LEMHideInstantKey])return;
     static NSTimeInterval last=0;NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
     if(now-last<.65)return;last=now;
+    for(UIView *child in wordmark.window.subviews)if(instantClass(child))instantApply(child);
     NSUInteger budget=3000;instantScan(wordmark.window,0,&budget);
 }
 static void pickStop(void){
@@ -327,6 +334,11 @@ NSString *LEMUIPickReport(void){
 __attribute__((constructor)) static void LEMInspectorBoot(void){
     dispatch_async(dispatch_get_main_queue(),^{
         instantHidden=[NSHashTable weakObjectsHashTable];instantSeen=[NSMutableOrderedSet new];
+        NSTimer *timer=[NSTimer timerWithTimeInterval:.8 repeats:YES block:^(NSTimer *t){
+            if(![MSGPPrefs.shared boolForKey:LEMHideInstantKey])return;
+            for(UIWindow *w in lemWindows())for(UIView *child in w.subviews)if(instantClass(child))instantApply(child);
+        }];
+        [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
         [NSNotificationCenter.defaultCenter addObserverForName:MSGPSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){instantRefresh();}];
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){instantRefresh();}];
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){pickStop();}];
