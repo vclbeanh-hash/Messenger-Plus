@@ -9,6 +9,7 @@
 
 #import "MSGPlus.h"
 #import "MSGPPrefs.h"
+#import "LEMWallpaper.h"
 #import "MSGPHeaders.h"
 #import "MSGPCacheCleaner.h"
 #import "MSGPSettingsController.h"
@@ -150,6 +151,7 @@ static void LEMUpdateWordmark(UIView *view) {
 
 - (void)layoutSubviews {
     %orig;
+    LEMApplyInboxWallpaper(self);
     LEMApplyInboxHeaderGlass(self);
     LEMUpdateWordmark(self);
 
