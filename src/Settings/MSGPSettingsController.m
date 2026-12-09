@@ -770,9 +770,10 @@ static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
                 MSGPSwitchRow(@"lem.privacy.snapshot", @"Che nội dung đa nhiệm", @"Che màn hình khi rời ứng dụng", @"lock.shield"),
                 MSGPSwitchRow(@"lem.privacy.notificationPreview", @"Ẩn xem trước thông báo cục bộ", @"Không áp dụng thông báo do extension hoặc máy chủ tạo", @"bell.slash"),
                 MSGPActionRow(kActionLEMPrivacyReset, @"Xóa danh sách khóa chat", @"Cần xác thực Face ID", @"lock.open", NO),
-                MSGPSwitchRow(@"lem.recall.decorate", @"Dấu thu hồi mờ + thùng rác", @"Chỉ trang trí marker; chưa giữ nội dung tin đã thu hồi", @"trash"),
+                MSGPSwitchRow(@"lem.recall.decorate", @"Dấu thu hồi mờ + thùng rác", @"Trang trí dấu thu hồi", @"trash"),
+                MSGPSwitchRow(@"lem.recall.keepText", @"Giữ tạm tin văn bản thu hồi", @"Thử nghiệm • RAM tối đa 20 phút, xóa khi rời app • không giữ ảnh, voice hay tin tự biến mất", @"text.bubble"),
                 MSGPActionRow(kActionLEMRecallDecor, @"Độ mờ dấu thu hồi", @"Điều chỉnh 10–100%", @"slider.horizontal.3", NO),
-                MSGPActionRow(kActionLEMRecallLab, @"Anti-Unsend Lab", @"Chẩn đoán model và marker; chưa chặn thu hồi", @"arrow.uturn.backward.circle", NO),
+                MSGPActionRow(kActionLEMRecallLab, @"Anti-Unsend Lab", @"Chẩn đoán model, renderer và bộ nhớ tạm", @"arrow.uturn.backward.circle", NO),
             ]),
             MSGPSection(@"Live Debug 3.2 • chỉ ghi trạng thái giao diện, không ghi nội dung chat hay tên liên hệ.", @[
                 MSGPSwitchRow(@"lem.instant.hide", @"Ẩn Ảnh tức thì", @"Ẩn nút nổi phía dưới bên phải nếu nhận diện được", @"eye.slash"),
@@ -1057,7 +1058,7 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
 }
 
 - (void)exportLEMDebug {
-    NSString *report=[NSString stringWithFormat:@"LEM UI Beta 9.7.1 Lab • Debug\n%@\n%@\n%@\n%@\n%@\n%@\n%@\n%@",LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMChatWallpaperReport(),LEMCleanReport(),LEMPrivacyReport(),LEMUIPickHistory(),LEMVoiceReport()];
+    NSString *report=[NSString stringWithFormat:@"LEM UI Beta 9.7.2 Lab • Debug\n%@\n%@\n%@\n%@\n%@\n%@\n%@\n%@",LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMChatWallpaperReport(),LEMCleanReport(),LEMPrivacyReport(),LEMUIPickHistory(),LEMVoiceReport()];
     NSURL *url=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"LEM-Debug-%@.txt",NSUUID.UUID.UUIDString]]];
     if(![report writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil])return;
     UIActivityViewController *share=[[UIActivityViewController alloc]initWithActivityItems:@[url] applicationActivities:nil];
@@ -1068,7 +1069,7 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
 - (void)presentLEMDiagnostics {
     NSString *app = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?";
     NSString *build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?";
-    NSString *report = [NSString stringWithFormat:@"LEM Mod 1.0.2 • UI beta 9.7.1 Lab\nMessenger %@ (%@) | %@\n%@\n%@\n%@\n%@\n%@\n%@\n%@\nTên riêng: %@ | màu riêng: %@",
+    NSString *report = [NSString stringWithFormat:@"LEM Mod 1.0.2 • UI beta 9.7.2 Lab\nMessenger %@ (%@) | %@\n%@\n%@\n%@\n%@\n%@\n%@\n%@\nTên riêng: %@ | màu riêng: %@",
        app,build,NSProcessInfo.processInfo.operatingSystemVersionString,LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMChatWallpaperReport(),LEMUIPickReport(),LEMCleanReport(),LEMPrivacyReport(),
        [MSGPPrefs.shared stringForKey:kLEMWordmarkText].length?@"ON":@"OFF",
        [MSGPPrefs.shared stringForKey:kLEMWordmarkColor].length?@"ON":@"OFF"];
