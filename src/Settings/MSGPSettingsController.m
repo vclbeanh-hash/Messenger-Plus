@@ -946,7 +946,8 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
     } else if ([action isEqualToString:kActionLEMWallpaper]) {
         [self.navigationController pushViewController:LEMWallpaperSettings() animated:YES];
     } else if ([action isEqualToString:kActionLEMUIPick]) {
-        [self dismissViewControllerAnimated:YES completion:^{ LEMArmUIPick(); }];
+        UIViewController *presented = self.navigationController ?: self;
+        [presented dismissViewControllerAnimated:YES completion:^{ LEMArmUIPick(); }];
     } else if ([action isEqualToString:kActionLEMUIClear]) {
         LEMClearUIPick();
     } else if ([action isEqualToString:kActionLEMDiagnostics]) {
@@ -996,7 +997,7 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
 - (void)presentLEMDiagnostics {
     NSString *app = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?";
     NSString *build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?";
-    NSString *report = [NSString stringWithFormat:@"LEM Mod 1.0.2 • UI beta 3\nMessenger %@ (%@) | %@\n%@\n%@\n%@\n%@\nTên riêng: %@ | màu riêng: %@",
+    NSString *report = [NSString stringWithFormat:@"LEM Mod 1.0.2 • UI beta 4\nMessenger %@ (%@) | %@\n%@\n%@\n%@\n%@\nTên riêng: %@ | màu riêng: %@",
        app,build,NSProcessInfo.processInfo.operatingSystemVersionString,LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMUIPickReport(),
        [MSGPPrefs.shared stringForKey:kLEMWordmarkText].length?@"ON":@"OFF",
        [MSGPPrefs.shared stringForKey:kLEMWordmarkColor].length?@"ON":@"OFF"];
