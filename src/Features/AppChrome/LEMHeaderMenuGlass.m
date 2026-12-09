@@ -9,6 +9,7 @@
 
 static char kHeaderFX,kMenuFX,kOriginalFill,kOriginalBorder,kSaved;
 static NSHashTable<UIView *> *headerHosts,*menuHosts;
+static NSMutableSet<NSString *> *menuCandidates;
 static BOOL enabled(void){return [MSGPPrefs.shared boolForKey:@"lem.chat.nativeGlass"];}
 static BOOL usable(UIView *v){return v.window && !v.hidden && v.alpha>.01;}
 static UIVisualEffectView *makeGlass(BOOL capsule, CGFloat radius) {
@@ -137,14 +138,14 @@ static void installMenus(void){
         IMP orig=method_getImplementation(m);
         IMP imp=imp_implementationWithBlock(^(UIView *v){((void(*)(id,SEL))orig)(v,sel);applyMenu(v,kind);});
         if(!class_addMethod(cls,sel,imp,method_getTypeEncoding(m)))class_replaceMethod(cls,sel,imp,method_getTypeEncoding(m));
-        [installed addObject:name];
+        [installed addObject:name];[menuCandidates addObject:name];
         NSLog(@"[LEM Glass] menu candidate %@",name);
     }
     free(classes);
 }
 __attribute__((constructor)) static void start(void){
     dispatch_async(dispatch_get_main_queue(), ^{
-        headerHosts=[NSHashTable weakObjectsHashTable];menuHosts=[NSHashTable weakObjectsHashTable];
+        headerHosts=[NSHashTable weakObjectsHashTable];menuHosts=[NSHashTable weakObjectsHashTable];menuCandidates=[NSMutableSet new];
         installMenus();
         for(NSNumber *delay in @[@2,@8,@20,@45])dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay.doubleValue*NSEC_PER_SEC)),dispatch_get_main_queue(),^{installMenus();});
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){installMenus();}];
@@ -153,4 +154,11 @@ __attribute__((constructor)) static void start(void){
             for(UIView *v in menuHosts.allObjects)if(!enabled())removeMenu(v);
         }];
     });
+}
+
+NSString *LEMHeaderMenuReport(void){
+ NSMutableArray *hits=[NSMutableArray new];
+ for(UIView *v in menuHosts.allObjects)if(objc_getAssociatedObject(v,&kMenuFX))[hits addObject:NSStringFromClass(v.class)];
+ NSUInteger header=0;for(UIView *v in headerHosts.allObjects)if(objc_getAssociatedObject(v,&kHeaderFX))header++;
+ return [NSString stringWithFormat:@"Header glass: %lu\nMenu glass: %@\nMenu candidates: %@",(unsigned long)header,[hits componentsJoinedByString:@", "],[[[menuCandidates allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "]?:@"none"];
 }
