@@ -22,6 +22,9 @@ static BOOL captureActive,modelHook,providerBuildHook,providerBindHook;
 static NSUInteger captured,cacheHits,generated,bound,confirmed,shown,markerOnly,unmapped,noLabel;
 static NSUInteger textReads,eligibleReads,blockedShape,blockedIdentity,blockedOrdinary,providerNonNil,providerUnsentInput;
 static BOOL threadProviderHook;
+static NSUInteger createdViews,bindWithKey,bindCacheAvailable;
+static NSString *rendererClassName=@"MSGMessageRowTombstoneComponentProvider";
+static NSMutableSet<NSString *> *seenShapeRoles;
 static NSString *modelShapeFailure=@"Chưa kiểm tra";
 static NSMutableOrderedSet<NSString *> *actualProviders;
 static char kBinding,kPresentation;
@@ -120,16 +123,16 @@ static void logShape(NSString *role,id obj){
     if(!obj)return;Class c=object_getClass(obj);
     NSString *line=[NSString stringWithFormat:@"%@: %@",role,NSStringFromClass(c)];
     @synchronized(shapeLog){
-        if(shapeLog.count>=32||[shapeLog containsObject:line])return;
-        [shapeLog addObject:line];unsigned n=0;objc_property_t *p=class_copyPropertyList(c,&n);
+        if(seenShapeRoles.count>=12||[seenShapeRoles containsObject:line])return;
+        [seenShapeRoles addObject:line];[shapeLog addObject:line];unsigned n=0;objc_property_t *p=class_copyPropertyList(c,&n);
         for(unsigned i=0;i<MIN(n,18);i++){
-            if(shapeLog.count>=90)break;
+            if(shapeLog.count>=180)break;
             [shapeLog addObject:[NSString stringWithFormat:@"  P %s | %s",property_getName(p[i]),property_getAttributes(p[i])?:"?"]];
         }
         free(p);
         // Structural getter names only, never their return values.
         unsigned mcount=0;Method *methods=class_copyMethodList(c,&mcount);
-        for(unsigned i=0;i<mcount&&shapeLog.count<90;i++){
+        for(unsigned i=0;i<mcount&&shapeLog.count<180;i++){
             Method m=methods[i];if(!signature(m,'@',0,""))continue;
             NSString *n=NSStringFromSelector(method_getName(m)),*l=n.lowercaseString;
             if([l containsString:@"model"]||[l containsString:@"message"]||[l containsString:@"item"]||[l containsString:@"input"]||[l containsString:@"row"])[shapeLog addObject:[NSString stringWithFormat:@"  - %@ | %s",n,method_getTypeEncoding(m)?:"?"]];
@@ -312,7 +315,7 @@ static void installRenderer(void){
             modelHook=YES;
         }
     }
-    Class c=NSClassFromString(@"MSGMessageTombstonesSpectraRendererPlugin.MSGMessageRowTombstoneSpectraComponentProvider");
+    Class c=NSClassFromString(rendererClassName);
     if(!c)return;
     SEL make=NSSelectorFromString(@"viewModelForInput:listLevelData:");
     Method mm=class_getInstanceMethod(c,make);
@@ -337,6 +340,16 @@ static void installRenderer(void){
         }));
         providerBuildHook=YES;
     }
+    static BOOL createHook;
+    SEL create=NSSelectorFromString(@"createViewWithToolbox:");Method cm=class_getInstanceMethod(c,create);
+    if(!createHook&&signature(cm,'@',1,"@")){
+        IMP original=method_getImplementation(cm);
+        replaceMethod(c,create,cm,imp_implementationWithBlock(^id(id self,id toolbox){
+            id view=((id(*)(id,SEL,id))original)(self,create,toolbox);
+            @synchronized(viewModels){if(view)createdViews++;}
+            logShape(@"Created tombstone view",view);return view;
+        }));createHook=YES;
+    }
     SEL update=NSSelectorFromString(@"updateView:viewModel:bindingParams:");
     Method um=class_getInstanceMethod(c,update);
     if(!providerBindHook&&signature(um,'v',3,"@@@")){
@@ -347,11 +360,15 @@ static void installRenderer(void){
             ((void(*)(id,SEL,id,id,id))original)(self,update,view,vm,params);
             NSDictionary *mapped=nil;@synchronized(viewModels){bound++;if(vm){@try{mapped=[viewModels objectForKey:vm];}@catch(__unused NSException *e){}}}
             NSDictionary *binding=bindingFor(vm);
-            if(!binding&&mapped[@"confirmed"]!=nil&&!mapped[@"ambiguous"])binding=mapped;
+            if(mapped[@"ambiguous"]||mapped[@"unknown"]){binding=nil;}
+            else if(!binding&&mapped[@"confirmed"]!=nil)binding=mapped;
             if(binding&&mapped[@"confirmed"]!=nil&&![binding isEqual:mapped])binding=nil;
             logShape(@"Provider view",view);logShape(@"Binding params",params);
             if(!root)return;
-            if(binding&&[binding[@"confirmed"] boolValue])confirmed++;else if(!binding)unmapped++;
+            if(binding&&[binding[@"confirmed"] boolValue]){
+                confirmed++;
+                NSArray *key=binding[@"key"];if(key){bindWithKey++;@synchronized(textCache){if(captureActive&&textCache[key])bindCacheAvailable++;}}
+            }else if(!binding)unmapped++;
             objc_setAssociatedObject(root,&kBinding,binding,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [rendererViews addObject:root];applyRenderer(root);
         }));
@@ -364,7 +381,8 @@ NSString *LEMRecallRendererReport(void){
     @synchronized(viewModels){g=generated;b=bound;}
     NSArray *shapes;@synchronized(shapeLog){shapes=[shapeLog array];}
     NSString *extra;@synchronized(textCache){extra=[NSString stringWithFormat:@"Text reads %lu | eligible %lu | rejected type/empty %lu | rejected nonordinary %lu | rejected identity %lu",(unsigned long)textReads,(unsigned long)eligibleReads,(unsigned long)blockedShape,(unsigned long)blockedOrdinary,(unsigned long)blockedIdentity];}
-    NSString *providerStats;@synchronized(viewModels){providerStats=[NSString stringWithFormat:@"VM nonnil %lu | unsent input %lu",(unsigned long)providerNonNil,(unsigned long)providerUnsentInput];}
+    NSString *providerStats;@synchronized(viewModels){providerStats=[NSString stringWithFormat:@"Provider %@ | VM nonnil %lu | unsent input %lu | created views %lu",rendererClassName,(unsigned long)providerNonNil,(unsigned long)providerUnsentInput,(unsigned long)createdViews];}
+    providerStats=[providerStats stringByAppendingFormat:@"\nConfirmed with key %lu | cache available at bind %lu",(unsigned long)bindWithKey,(unsigned long)bindCacheAvailable];
     NSArray *providers;@synchronized(actualProviders){providers=[actualProviders array];}
     return [NSString stringWithFormat:@"Model text hook %@ | shape %@ | Provider VM %@ | Provider bind %@\nRAM cache %@ | entries %lu | captured %lu | hits %lu\n%@\nVM generated %lu | bind %lu | confirmed unsent %lu | unmapped %lu | retained rendered %lu | marker rendered %lu | no unique label %lu\n%@\nThread provider probe %@\n%@\n%@",modelHook?@"YES":@"NO",modelShapeFailure,providerBuildHook?@"YES":@"NO",providerBindHook?@"YES":@"NO",active?@"ON":@"OFF",(unsigned long)n,(unsigned long)stored,(unsigned long)hits,extra,(unsigned long)g,(unsigned long)b,(unsigned long)confirmed,(unsigned long)unmapped,(unsigned long)shown,(unsigned long)markerOnly,(unsigned long)noLabel,providerStats,threadProviderHook?@"YES":@"NO",[providers componentsJoinedByString:@"\n"]?:@"",[shapes componentsJoinedByString:@"\n"]?:@""];
 }
@@ -372,7 +390,7 @@ __attribute__((constructor)) static void recallRendererBoot(void){
     dispatch_async(dispatch_get_main_queue(),^{
         textCache=[NSMutableDictionary new];
         viewModels=[[NSMapTable alloc]initWithKeyOptions:NSPointerFunctionsWeakMemory|NSPointerFunctionsObjectPointerPersonality valueOptions:NSPointerFunctionsStrongMemory capacity:64];
-        rendererViews=[NSHashTable weakObjectsHashTable];shapeLog=[NSMutableOrderedSet new];actualProviders=[NSMutableOrderedSet new];
+        rendererViews=[NSHashTable weakObjectsHashTable];shapeLog=[NSMutableOrderedSet new];seenShapeRoles=[NSMutableSet new];actualProviders=[NSMutableOrderedSet new];
         refreshCaptureState(UIApplication.sharedApplication.applicationState==UIApplicationStateActive);installRenderer();
         for(NSNumber *delay in @[@1,@4,@12,@30])dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay.doubleValue*NSEC_PER_SEC)),dispatch_get_main_queue(),^{installRenderer();});
         NSTimer *timer=[NSTimer timerWithTimeInterval:.6 repeats:YES block:^(NSTimer *t){
