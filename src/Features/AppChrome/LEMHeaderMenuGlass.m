@@ -182,6 +182,8 @@ static char kInstantSaved;
 static NSHashTable<UIView *> *instantHidden;
 static NSMutableOrderedSet<NSString *> *instantSeen;
 static NSString *lastUIPick;
+static NSMutableArray<NSString *> *pickHistory;
+void LEMArmUIPick(void);
 static BOOL pickArmed;
 static UIView *pickOverlay;
 static NSUInteger pickGeneration;
@@ -268,7 +270,7 @@ static void collectNearby(UIView *v,UIWindow *w,CGPoint pt,NSUInteger depth,NSUI
         CGFloat score=(CGRectContainsPoint(f,pt)?0:1000)+hypot(dx,dy)+sqrt(f.size.width*f.size.height)*.15;
         NSString *n=NSStringFromClass(v.class);
         if(instantClass(v))score-=500;
-        [out addObject:@{@"score":@(score),@"line":[NSString stringWithFormat:@"%@ | %.0f,%.0f %.0fx%.0f | depth %lu | parent %@ | interaction %d",n,f.origin.x,f.origin.y,f.size.width,f.size.height,(unsigned long)depth,NSStringFromClass(v.superview.class),v.userInteractionEnabled]}];
+        [out addObject:@{@"score":@(score),@"rect":[NSValue valueWithCGRect:[v convertRect:v.bounds toView:w]],@"line":[NSString stringWithFormat:@"%@ | %.0f,%.0f %.0fx%.0f | depth %lu | parent %@ | interaction %d",n,f.origin.x,f.origin.y,f.size.width,f.size.height,(unsigned long)depth,NSStringFromClass(v.superview.class),v.userInteractionEnabled]}];
     }
     if(v.clipsToBounds&&!CGRectContainsPoint(CGRectInset(f,-24,-24),pt))return;
     for(UIView *child in v.subviews.reverseObjectEnumerator)collectNearby(child,w,pt,depth+1,budget,out);
@@ -304,9 +306,16 @@ static void collectNearby(UIView *v,UIWindow *w,CGPoint pt,NSUInteger depth,NSUI
         [unique addObject:line];[lines addObject:line];if(unique.count>=24)break;
     }
     lastUIPick=[lines componentsJoinedByString:@"\n"];
+    if(!pickHistory)pickHistory=[NSMutableArray new];
+    [pickHistory addObject:lastUIPick];if(pickHistory.count>8)[pickHistory removeObjectAtIndex:0];
+    CGRect rect=hit?[hit convertRect:hit.bounds toView:w]:CGRectZero;
+    if(near.count&&rect.size.width>w.bounds.size.width*.82)rect=[near.firstObject[@"rect"] CGRectValue];
+    UIView *outline=[[UIView alloc]initWithFrame:rect];outline.layer.borderWidth=2;outline.layer.borderColor=UIColor.systemPinkColor.CGColor;outline.userInteractionEnabled=NO;[w addSubview:outline];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.65*NSEC_PER_SEC)),dispatch_get_main_queue(),^{[outline removeFromSuperview];});
     UILabel *hint=[[UILabel alloc]initWithFrame:CGRectMake(16,MAX(w.safeAreaInsets.top+8,36),w.bounds.size.width-32,38)];
     hint.text=@"Đã nhận diện • mở LEM Mod để sao chép";hint.font=[UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];hint.textAlignment=NSTextAlignmentCenter;hint.backgroundColor=[UIColor.blackColor colorWithAlphaComponent:.85];hint.textColor=UIColor.whiteColor;hint.layer.cornerRadius=12;hint.clipsToBounds=YES;hint.userInteractionEnabled=NO;[w addSubview:hint];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(1.3*NSEC_PER_SEC)),dispatch_get_main_queue(),^{[hint removeFromSuperview];});
+    if([MSGPPrefs.shared boolForKey:@"lem.debug.multiple"])LEMArmUIPick();
 }
 @end
 void LEMArmUIPick(void){
@@ -321,15 +330,16 @@ void LEMArmUIPick(void){
         UIView *canvas=[[UIView alloc]initWithFrame:overlay.bounds];canvas.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;canvas.backgroundColor=[UIColor colorWithWhite:0 alpha:.035];[overlay addSubview:canvas];
         UITapGestureRecognizer *g=[[UITapGestureRecognizer alloc]initWithTarget:target action:@selector(pick:)];[canvas addGestureRecognizer:g];
         CGFloat y=MAX(w.safeAreaInsets.top+8,36);
-        UILabel *label=[[UILabel alloc]initWithFrame:CGRectMake(12,y,w.bounds.size.width-100,44)];label.autoresizingMask=UIViewAutoresizingFlexibleWidth;label.text=@"Chạm vào nút cần nhận diện";label.textAlignment=NSTextAlignmentCenter;label.font=[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];label.textColor=UIColor.whiteColor;label.backgroundColor=[UIColor.blackColor colorWithAlphaComponent:.85];label.layer.cornerRadius=12;label.clipsToBounds=YES;[overlay addSubview:label];
+        UILabel *label=[[UILabel alloc]initWithFrame:CGRectMake(12,y,w.bounds.size.width-100,44)];label.autoresizingMask=UIViewAutoresizingFlexibleWidth;label.text=[MSGPPrefs.shared boolForKey:@"lem.debug.multiple"]?@"Chạm nhiều điểm • Hủy để thoát":@"Chạm vào nút cần nhận diện";label.textAlignment=NSTextAlignmentCenter;label.font=[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];label.textColor=UIColor.whiteColor;label.backgroundColor=[UIColor.blackColor colorWithAlphaComponent:.85];label.layer.cornerRadius=12;label.clipsToBounds=YES;[overlay addSubview:label];
         UIButton *cancel=[UIButton buttonWithType:UIButtonTypeSystem];cancel.frame=CGRectMake(w.bounds.size.width-80,y,68,44);cancel.autoresizingMask=UIViewAutoresizingFlexibleLeftMargin;[cancel setTitle:@"Hủy" forState:UIControlStateNormal];[cancel setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];cancel.backgroundColor=[UIColor.systemRedColor colorWithAlphaComponent:.9];cancel.layer.cornerRadius=12;[cancel addTarget:target action:@selector(cancel:) forControlEvents:UIControlEventTouchUpInside];[overlay addSubview:cancel];
         pickOverlay=overlay;pickArmed=YES;[w addSubview:overlay];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,20*NSEC_PER_SEC),dispatch_get_main_queue(),^{if(pickArmed&&generation==pickGeneration)pickStop();});
     });
 }
-void LEMClearUIPick(void){pickStop();lastUIPick=nil;}
+void LEMClearUIPick(void){pickStop();lastUIPick=nil;[pickHistory removeAllObjects];}
+NSString *LEMUIPickHistory(void){return pickHistory.count? [pickHistory componentsJoinedByString:@"\n\n--- Mẫu tiếp theo ---\n"]: @"Chưa có mẫu chạm";}
 NSString *LEMUIPickReport(void){
-    return [NSString stringWithFormat:@"Ẩn Ảnh tức thì: %@ | active %lu | classes %@\nChạm UI: %@\n%@",[MSGPPrefs.shared boolForKey:LEMHideInstantKey]?@"ON":@"OFF",(unsigned long)instantHidden.count,[[instantSeen array] componentsJoinedByString:@", "]?:@"",pickArmed?@"armed":@"idle",lastUIPick?:@"Chưa có mẫu chạm"];
+    return [NSString stringWithFormat:@"Ẩn Ảnh tức thì: %@ | active %lu | classes %@\nChạm UI: %@ | mẫu %lu\n%@",[MSGPPrefs.shared boolForKey:LEMHideInstantKey]?@"ON":@"OFF",(unsigned long)instantHidden.count,[[instantSeen array] componentsJoinedByString:@", "]?:@"",pickArmed?@"armed":@"idle",(unsigned long)pickHistory.count,lastUIPick?:@"Chưa có mẫu chạm"];
 }
 __attribute__((constructor)) static void LEMInspectorBoot(void){
     dispatch_async(dispatch_get_main_queue(),^{
