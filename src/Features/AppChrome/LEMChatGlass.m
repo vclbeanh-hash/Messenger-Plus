@@ -122,7 +122,7 @@ static void describeTree(UIView *v,NSUInteger depth,NSUInteger *budget){
  }
  for(UIView *c in v.subviews)describeTree(c,depth+1,budget);
 }
-static void scanNearComposer(UIView *v){
+static __attribute__((unused)) void scanNearComposer(UIView *v){
  NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;if(now-lastScan<1.5)return;lastScan=now;
  NSUInteger budget=2200;describeTree(v.window,0,&budget);
 }
