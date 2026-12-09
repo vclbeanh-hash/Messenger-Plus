@@ -22,6 +22,7 @@ static BOOL captureActive,modelHook,providerBuildHook,providerBindHook;
 static NSUInteger captured,cacheHits,generated,bound,confirmed,shown,markerOnly,unmapped,noLabel;
 static char kBinding,kPresentation;
 static Class modelClass;
+static _Thread_local BOOL readingModelText;
 static const NSTimeInterval cacheTTL=1200;
 static const NSUInteger cacheMax=300;
 
@@ -241,8 +242,8 @@ static void applyRenderer(UIView *root){
 static void refreshCaptureState(BOOL active){
     BOOL allow=active&&[MSGPPrefs.shared boolForKey:KeepKey];
     @synchronized(textCache){captureActive=allow;if(!allow)[textCache removeAllObjects];}
-    if(!allow)@synchronized(viewModels){[viewModels removeAllObjects];}
-    for(UIView *v in rendererViews.allObjects){restoreRenderer(v);if(active)applyRenderer(v);}
+    if(!active)@synchronized(viewModels){[viewModels removeAllObjects];}
+    for(UIView *v in rendererViews.allObjects){restoreRenderer(v);if(!active)objc_setAssociatedObject(v,&kBinding,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);else applyRenderer(v);}
 }
 static void replaceMethod(Class c,SEL sel,Method m,IMP replacement){
     if(!class_addMethod(c,sel,replacement,method_getTypeEncoding(m)))class_replaceMethod(c,sel,replacement,method_getTypeEncoding(m));
@@ -254,7 +255,7 @@ static void installRenderer(void){
             modelClass=c;SEL sel=@selector(text);Method m=class_getInstanceMethod(c,sel);IMP original=method_getImplementation(m);
             replaceMethod(c,sel,m,imp_implementationWithBlock(^id(id obj){
                 id value=((id(*)(id,SEL))original)(obj,sel);
-                rememberText(obj,value);return value;
+                if(!readingModelText){readingModelText=YES;@try{rememberText(obj,value);}@finally{readingModelText=NO;}}return value;
             }));
             modelHook=YES;
         }
@@ -270,7 +271,12 @@ static void installRenderer(void){
             NSDictionary *binding=bindingFor(input);if(!binding)binding=bindingFor(vm);
             @synchronized(viewModels){
                 generated++;
-                if(vm){@try{[viewModels removeObjectForKey:vm];if(binding)[viewModels setObject:binding forKey:vm];}@catch(__unused NSException *e){}}
+                if(vm){@try{
+                    NSDictionary *previous=[viewModels objectForKey:vm];
+                    NSDictionary *next=binding?:@{@"unknown":@YES};
+                    if(previous&&![previous isEqual:next])next=@{@"ambiguous":@YES};
+                    [viewModels setObject:next forKey:vm];
+                }@catch(__unused NSException *e){}}
             }
             logShape(@"Provider input",input);logShape(@"Provider VM",vm);
             return vm;
@@ -285,9 +291,10 @@ static void installRenderer(void){
             BOOL onMain=NSThread.isMainThread;UIView *root=onMain&&[view isKindOfClass:UIView.class]?(UIView *)view:nil;
             if(root){restoreRenderer(root);objc_setAssociatedObject(root,&kBinding,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
             ((void(*)(id,SEL,id,id,id))original)(self,update,view,vm,params);
-            NSDictionary *binding=nil;@synchronized(viewModels){bound++;if(vm){@try{binding=[viewModels objectForKey:vm];}@catch(__unused NSException *e){}}}
-            if(!binding)binding=bindingFor(vm);
-            if(!binding)binding=bindingFor(params);
+            NSDictionary *mapped=nil;@synchronized(viewModels){bound++;if(vm){@try{mapped=[viewModels objectForKey:vm];}@catch(__unused NSException *e){}}}
+            NSDictionary *binding=bindingFor(vm);
+            if(!binding&&mapped[@"confirmed"]!=nil&&!mapped[@"ambiguous"])binding=mapped;
+            if(binding&&mapped[@"confirmed"]!=nil&&![binding isEqual:mapped])binding=nil;
             logShape(@"Provider view",view);logShape(@"Binding params",params);
             if(!root)return;
             if(binding&&[binding[@"confirmed"] boolValue])confirmed++;else if(!binding)unmapped++;
