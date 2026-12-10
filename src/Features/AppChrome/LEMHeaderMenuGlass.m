@@ -156,6 +156,8 @@ static void rainbowSearchRefresh(UIView *owner){
         if(!fx&&bg){
             fx=makeGlass(YES,radius);
             if(fx){
+                Class cls=NSClassFromString(@"UIGlassEffect");SEL sel=NSSelectorFromString(@"effectWithStyle:");
+                if([cls respondsToSelector:sel]){id effect=((id(*)(id,SEL,NSInteger))objc_msgSend)(cls,sel,1);if([effect isKindOfClass:UIVisualEffect.class])fx.effect=effect;}
                 objc_setAssociatedObject(best,&kSearchFX,fx,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 objc_setAssociatedObject(best,&kSearchOldFill,bg,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 fx.userInteractionEnabled=NO;fx.accessibilityElementsHidden=YES;
