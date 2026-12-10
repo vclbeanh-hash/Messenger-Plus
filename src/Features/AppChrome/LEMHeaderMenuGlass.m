@@ -405,7 +405,7 @@ static void installMenus(void){
 
 // LEM B3: foreground Messenger notification capsules only. Never modify
 // notification payloads, system notifications, text, gestures or timing.
-static char kBannerFX,kBannerFill;
+static char kBannerFX,kBannerFill,kBannerTarget;
 static NSHashTable<UIView *> *bannerSurfaces;
 static NSMutableSet<NSString *> *bannerHooks;
 static NSString *bannerProbe=@"waiting for in-app banner";
@@ -426,7 +426,15 @@ static BOOL bannerClass(NSString *name){
       [n containsString:@"message"]||[n containsString:@"thread"]||[n containsString:@"headsup"];
     return meta&&type&&context;
 }
+static void bannerClearRim(UIView *v){
+    for(CALayer *layer in [v.layer.sublayers copy])if([layer.name isEqualToString:@"LEM.Rainbow.Rim"]){
+        [layer removeAllAnimations];[layer removeFromSuperlayer];
+    }
+}
 static void bannerRemove(UIView *v){
+    UIView *target=objc_getAssociatedObject(v,&kBannerTarget);
+    bannerClearRim(target);
+    objc_setAssociatedObject(v,&kBannerTarget,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     UIVisualEffectView *fx=objc_getAssociatedObject(v,&kBannerFX);
     if(fx){
         [fx removeFromSuperview];
@@ -435,9 +443,7 @@ static void bannerRemove(UIView *v){
         objc_setAssociatedObject(v,&kBannerFX,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(v,&kBannerFill,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    for(CALayer *layer in [v.layer.sublayers copy])if([layer.name isEqualToString:@"LEM.Rainbow.Rim"]){
-        [layer removeAllAnimations];[layer removeFromSuperlayer];
-    }
+    bannerClearRim(v);
     [bannerSurfaces removeObject:v];
 }
 static BOOL bannerGeometry(UIView *v){
@@ -510,6 +516,9 @@ static void bannerStyle(UIView *v){
         }
     }
     // Rim only in fallback; never remove the host's native border.
+    UIView *previous=objc_getAssociatedObject(v,&kBannerTarget)?:v;
+    if(previous!=target)bannerClearRim(previous);
+    objc_setAssociatedObject(v,&kBannerTarget,target==v?nil:target,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     CGFloat border=target.layer.borderWidth;
     LEMRainbowApply(target,radius);
     if(target!=fx)target.layer.borderWidth=border;
