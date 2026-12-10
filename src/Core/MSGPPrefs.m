@@ -62,6 +62,7 @@ static NSString *const kSuiteName = @"com.shajon.msgplus";
         @"lem.rainbow.enabled" : @YES,
         @"lem.rainbow.full" : @NO,
         @"lem.rainbow.neon" : @NO,
+        @"lem.rainbow.search" : @YES,
         @"lem.rainbow.speed" : @0.40,
         @"lem.rainbow.intensity" : @0.55,
         @"lem.rainbow.transparency" : @0.85,
