@@ -1052,7 +1052,7 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
 }
 
 - (void)exportLEMDebug {
-    NSString *report=[NSString stringWithFormat:@"LEM Rainbow Glass B3.2 • Debug\n%@\n%@\n%@\n%@\n%@\n%@\n%@\n%@",LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMChatWallpaperReport(),LEMCleanReport(),LEMPrivacyReport(),LEMUIPickHistory(),LEMVoiceReport()];
+    NSString *report=[NSString stringWithFormat:@"LEM Rainbow Glass B3.3 • Debug\n%@\n%@\n%@\n%@\n%@\n%@\n%@\n%@",LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMChatWallpaperReport(),LEMCleanReport(),LEMPrivacyReport(),LEMUIPickHistory(),LEMVoiceReport()];
     NSURL *url=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"LEM-Debug-%@.txt",NSUUID.UUID.UUIDString]]];
     if(![report writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil])return;
     UIActivityViewController *share=[[UIActivityViewController alloc]initWithActivityItems:@[url] applicationActivities:nil];
