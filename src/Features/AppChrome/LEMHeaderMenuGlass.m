@@ -66,6 +66,107 @@ static void collectButtons(UIView *root,UIView *v,CGRect logo,NSMutableArray<UIV
     for(UIView *c in v.subviews)collectButtons(root,c,logo,out,depth+1);
 }
 
+// B3.3: exact Messenger UIKit search field, including the editing screen.
+static char kNativeSearchFX,kNativeSearchBG,kNativeSearchImage,kNativeSearchHidden;
+static NSHashTable<UITextField *> *nativeSearchFields;
+static BOOL nativeSearchBusy;
+static NSString *nativeSearchProbe=@"waiting for Messenger search field";
+static BOOL searchEnabled(void){
+    return enabled()&&[MSGPPrefs.shared boolForKey:@"lem.rainbow.enabled"]&&[MSGPPrefs.shared boolForKey:@"lem.rainbow.search"];
+}
+static BOOL nativeSearchScope(UITextField *field){
+    if(!field.window||field.hidden||field.alpha<.05)return NO;
+    CGRect r=[field convertRect:field.bounds toView:field.window];
+    CGFloat w=field.window.bounds.size.width;
+    if(r.size.width<w*.70||r.size.width>w*.96||r.size.height<32||r.size.height>58||CGRectGetMinY(r)<0||CGRectGetMaxY(r)>205)return NO;
+    for(UIView *p=field.superview;p&&p!=field.window;p=p.superview){
+        if(p.hidden||p.alpha<.05)return NO;
+        NSString *n=NSStringFromClass(p.class);
+        if([n containsString:@"MSGUniversalUISwiftSearchBar"]||([n hasPrefix:@"MSG"]&&[n rangeOfString:@"SearchBar" options:NSCaseInsensitiveSearch].location!=NSNotFound))return YES;
+    }
+    return NO;
+}
+static UIImage *nativeSearchBlank(void){
+    static UIImage *blank;
+    if(!blank){
+        UIGraphicsImageRenderer *renderer=[[UIGraphicsImageRenderer alloc]initWithSize:CGSizeMake(1,1)];
+        blank=[renderer imageWithActions:^(UIGraphicsImageRendererContext *context){(void)context;}];
+    }
+    return blank;
+}
+static void nativeSearchRestore(UITextField *field){
+    UIVisualEffectView *fx=objc_getAssociatedObject(field,&kNativeSearchFX);
+    if(!fx)return;
+    [fx removeFromSuperview];
+    id color=objc_getAssociatedObject(field,&kNativeSearchBG);
+    if([field.backgroundColor isEqual:UIColor.clearColor])field.backgroundColor=color==NSNull.null?nil:color;
+    id image=objc_getAssociatedObject(field,&kNativeSearchImage);
+    if(field.background==nativeSearchBlank())field.background=image==NSNull.null?nil:image;
+    NSHashTable *hidden=objc_getAssociatedObject(field,&kNativeSearchHidden);
+    for(UIView *v in hidden.allObjects)v.hidden=NO;
+    objc_setAssociatedObject(field,&kNativeSearchFX,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(field,&kNativeSearchBG,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(field,&kNativeSearchImage,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(field,&kNativeSearchHidden,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [nativeSearchFields removeObject:field];
+}
+static void nativeSearchHideBacking(UITextField *field){
+    NSHashTable<UIView *> *hidden=objc_getAssociatedObject(field,&kNativeSearchHidden);
+    for(UIView *v in field.subviews){
+        NSString *n=NSStringFromClass(v.class).lowercaseString;
+        if(![n containsString:@"background"]||[v isKindOfClass:UIControl.class]||
+           v.bounds.size.width<field.bounds.size.width*.92||v.bounds.size.height<field.bounds.size.height*.80)continue;
+        // Only a passive background, never a text editor, icon, or control.
+        if(!v.hidden&&!v.userInteractionEnabled){[hidden addObject:v];v.hidden=YES;}
+    }
+}
+static void nativeSearchApply(UITextField *field){
+    if(!NSThread.isMainThread||!nativeSearchFields||nativeSearchBusy)return;
+    nativeSearchBusy=YES;
+    @try{
+        if(!searchEnabled()||!nativeSearchScope(field)){nativeSearchRestore(field);return;}
+        UIView *host=field.superview;
+        if(!host||[host isKindOfClass:UIVisualEffectView.class]){nativeSearchRestore(field);return;}
+        UIVisualEffectView *fx=objc_getAssociatedObject(field,&kNativeSearchFX);
+        if(fx&&fx.superview!=host){nativeSearchRestore(field);fx=nil;}
+        CGFloat radius=field.bounds.size.height*.5;
+        if(!fx){
+            fx=makeGlass(YES,radius);if(!fx)return;
+            Class cls=NSClassFromString(@"UIGlassEffect");SEL sel=NSSelectorFromString(@"effectWithStyle:");
+            if([cls respondsToSelector:sel]){id effect=((id(*)(id,SEL,NSInteger))objc_msgSend)(cls,sel,1);if([effect isKindOfClass:UIVisualEffect.class])fx.effect=effect;}
+            objc_setAssociatedObject(field,&kNativeSearchFX,fx,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(field,&kNativeSearchBG,field.backgroundColor?:NSNull.null,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(field,&kNativeSearchImage,field.background?:NSNull.null,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(field,&kNativeSearchHidden,[NSHashTable weakObjectsHashTable],OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            fx.frame=field.frame;[host insertSubview:fx belowSubview:field];[nativeSearchFields addObject:field];
+        }
+        if(field.background!=nativeSearchBlank()){
+            objc_setAssociatedObject(field,&kNativeSearchImage,field.background?:NSNull.null,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            field.background=nativeSearchBlank();
+        }
+        if(![field.backgroundColor isEqual:UIColor.clearColor]){
+            objc_setAssociatedObject(field,&kNativeSearchBG,field.backgroundColor?:NSNull.null,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            field.backgroundColor=UIColor.clearColor;
+        }
+        nativeSearchHideBacking(field);
+        [UIView performWithoutAnimation:^{fx.frame=field.frame;fx.layer.cornerRadius=radius;LEMRainbowApply(fx,radius);}];
+        nativeSearchProbe=[NSString stringWithFormat:@"%@ %.0fx%.0f | %@",NSStringFromClass(field.class),field.bounds.size.width,field.bounds.size.height,field.isFirstResponder?@"editing":@"inbox"];
+    }@finally{nativeSearchBusy=NO;}
+}
+static void installNativeSearchHook(void){
+    static BOOL installed=NO;
+    if(installed)return;
+    Class cls=NSClassFromString(@"UISearchBarTextField");
+    if(!cls||![cls isSubclassOfClass:UITextField.class])return;
+    for(NSString *name in @[@"layoutSubviews",@"didMoveToWindow"]){
+        SEL sel=NSSelectorFromString(name);Method m=class_getInstanceMethod(cls,sel);if(!m)continue;
+        IMP orig=method_getImplementation(m);
+        IMP imp=imp_implementationWithBlock(^(UITextField *field){((void(*)(id,SEL))orig)(field,sel);nativeSearchApply(field);});
+        if(!class_addMethod(cls,sel,imp,method_getTypeEncoding(m)))class_replaceMethod(cls,sel,imp,method_getTypeEncoding(m));
+    }
+    installed=YES;
+}
+
 // B3.1: match the filled inner search capsule, never the transparent outer wrapper.
 static __weak UIView *rainbowSearchOwner;
 static __weak UIView *rainbowSearchSurface;
@@ -107,17 +208,16 @@ static UIColor *searchFill(UIView *v){
 static void rainbowSearchScan(UIView *v, UIWindow *w, CGRect logo, NSUInteger depth, NSUInteger *budget, UIView *__strong *best, CGFloat *score){
     if(!v||!*budget||depth>16||v.hidden||v.alpha<.01)return;
     --*budget;
-    if(v==objc_getAssociatedObject(rainbowSearchSurface,&kSearchFX))return;
+    if(v==objc_getAssociatedObject(rainbowSearchSurface,&kSearchFX)||[v isKindOfClass:UITextField.class])return;
+    for(UITextField *field in nativeSearchFields.allObjects)if(v==objc_getAssociatedObject(field,&kNativeSearchFX))return;
     CGRect r=[v convertRect:v.bounds toView:w];
     CGFloat dy=CGRectGetMinY(r)-CGRectGetMaxY(logo);
     CGFloat ww=w.bounds.size.width, inset=(ww-r.size.width)*.5;
     if(v!=w && !CGRectIntersectsRect(r,CGRectMake(0,CGRectGetMaxY(logo)-3,ww,106)))return;
     BOOL material=[v isKindOfClass:UIVisualEffectView.class];
     BOOL owned=objc_getAssociatedObject(v,&kSearchFX)!=nil;
-    if(dy>=-3&&dy<=55&&inset>=12&&inset<=38&&r.size.width>=ww*.72&&
-       r.size.height>=32&&r.size.height<=54&&fabs(CGRectGetMidX(r)-ww*.5)<12&&
-       (v.layer.cornerRadius>=r.size.height*.27||material||owned)&&
-       (searchFill(v)||material||owned)){
+    if(dy>=-3&&dy<=65&&inset>=14&&inset<=32&&r.size.width>=ww*.78&&
+       r.size.height>=35&&r.size.height<=51&&fabs(CGRectGetMidX(r)-ww*.5)<10){
         NSUInteger checkBudget=80;
         BOOL semantic=rainbowSearchSemantic(v,0,&checkBudget);
         for(UIView *p=v.superview;!semantic&&p&&p!=w;p=p.superview){
@@ -126,8 +226,13 @@ static void rainbowSearchScan(UIView *v, UIWindow *w, CGRect logo, NSUInteger de
         }
         // Favor the visible ~20pt inset capsule. Require real fill, not a
         // geometrically matching transparent container.
-        CGFloat candidate=(semantic?35:0)+(owned?5:0)+(material?3:0)-fabs(inset-20)*2-fabs(dy-15)*.4;
-        if(candidate>*score){*best=v;*score=candidate;}
+        BOOL filled=searchFill(v)!=nil;
+        BOOL rounded=v.layer.cornerRadius>=r.size.height*.25;
+        BOOL containsField=NO;for(UITextField *field in nativeSearchFields.allObjects)if([field isDescendantOfView:v]){containsField=YES;break;}
+        if(!containsField&&(owned||material||(filled&&(semantic||rounded))||(semantic&&rounded))){
+            CGFloat candidate=(filled?45:0)+(semantic?25:0)+(owned?10:0)+(rounded?8:0)-fabs(inset-21)*3-fabs(r.size.height-44)*2-fabs(dy-15)*.3;
+            if(candidate>*score){*best=v;*score=candidate;}
+        }
     }
     for(UIView *child in v.subviews)rainbowSearchScan(child,w,logo,depth+1,budget,best,score);
 }
@@ -675,12 +780,14 @@ __attribute__((constructor)) static void start(void){
     dispatch_async(dispatch_get_main_queue(), ^{
         headerHosts=[NSHashTable weakObjectsHashTable];menuHosts=[NSHashTable weakObjectsHashTable];menuCandidates=[NSMutableSet new];menuSeen=[NSMutableSet new];menuProbe=[NSMutableDictionary new];
         bannerSurfaces=[NSHashTable weakObjectsHashTable];installBannerHooks();
-        NSTimer *bannerTimer=[NSTimer timerWithTimeInterval:.45 repeats:YES block:^(NSTimer *timer){bannerFallbackTick();}];
+        nativeSearchFields=[NSHashTable weakObjectsHashTable];installNativeSearchHook();
+        NSTimer *bannerTimer=[NSTimer timerWithTimeInterval:.45 repeats:YES block:^(NSTimer *timer){bannerFallbackTick();if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive){for(UITextField *field in nativeSearchFields.allObjects)nativeSearchApply(field);if(rainbowSearchOwner.window)rainbowSearchRefresh(rainbowSearchOwner);}}];
         [NSRunLoop.mainRunLoop addTimer:bannerTimer forMode:NSRunLoopCommonModes];
         installMenus();
-        for(NSNumber *delay in @[@2,@8,@20,@45])dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay.doubleValue*NSEC_PER_SEC)),dispatch_get_main_queue(),^{installMenus();installBannerHooks();});
+        for(NSNumber *delay in @[@2,@8,@20,@45])dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay.doubleValue*NSEC_PER_SEC)),dispatch_get_main_queue(),^{installMenus();installBannerHooks();installNativeSearchHook();});
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){installMenus();installBannerHooks();}];
         [NSNotificationCenter.defaultCenter addObserverForName:MSGPSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
+            for(UITextField *field in nativeSearchFields.allObjects)nativeSearchApply(field);
             rainbowSearchRefresh(rainbowSearchOwner);
             for(UIView *v in bannerSurfaces.allObjects){bannerRemove(v);if(bannerEnabled())bannerStyle(v);}
             for(UIView *v in headerHosts.allObjects)if(!enabled())removeHeader(v);
@@ -694,7 +801,7 @@ NSString *LEMHeaderMenuReport(void){
  NSMutableArray *hits=[NSMutableArray new];
  for(UIView *v in menuHosts.allObjects)if(objc_getAssociatedObject(v,&kMenuFX))[hits addObject:NSStringFromClass(v.class)];
  NSUInteger header=0;for(UIView *v in headerHosts.allObjects)if(objc_getAssociatedObject(v,&kHeaderFX))header++;
- return [NSString stringWithFormat:@"Search rainbow: %@\nBanner rainbow: %@ | hooks %lu\nBanner fallback: %@ | hits %lu\nHeader glass: %lu\nChat header: %@\nMenu glass: %@\nMenu seen: %@\nMenu candidates: %@\nMenu probes: %@",rainbowSearchProbe,bannerProbe,(unsigned long)bannerHooks.count,bannerFallbackProbe,(unsigned long)bannerFallbackHits,(unsigned long)header,chatHeaderProbe,[hits componentsJoinedByString:@", "],[[[menuSeen allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "],[[[menuCandidates allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "]?:@"none",[[menuProbe allValues] componentsJoinedByString:@" | "]];
+ return [NSString stringWithFormat:@"Search rainbow: %@\nNative search: %@\nBanner rainbow: %@ | hooks %lu\nBanner fallback: %@ | hits %lu\nHeader glass: %lu\nChat header: %@\nMenu glass: %@\nMenu seen: %@\nMenu candidates: %@\nMenu probes: %@",rainbowSearchProbe,nativeSearchProbe,bannerProbe,(unsigned long)bannerHooks.count,bannerFallbackProbe,(unsigned long)bannerFallbackHits,(unsigned long)header,chatHeaderProbe,[hits componentsJoinedByString:@", "],[[[menuSeen allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "],[[[menuCandidates allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "]?:@"none",[[menuProbe allValues] componentsJoinedByString:@" | "]];
 }
 
 
