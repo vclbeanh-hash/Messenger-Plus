@@ -402,14 +402,166 @@ static void installMenus(void){
     }
     free(classes);
 }
+
+// LEM B3: foreground Messenger notification capsules only. Never modify
+// notification payloads, system notifications, text, gestures or timing.
+static char kBannerFX,kBannerFill;
+static NSHashTable<UIView *> *bannerSurfaces;
+static NSMutableSet<NSString *> *bannerHooks;
+static NSString *bannerProbe=@"waiting for in-app banner";
+static BOOL bannerEnabled(void){
+    return enabled() && [MSGPPrefs.shared boolForKey:@"lem.rainbow.enabled"] &&
+           [MSGPPrefs.shared boolForKey:@"lem.rainbow.banner"];
+}
+static BOOL bannerClass(NSString *name){
+    NSString *n=name.lowercaseString;
+    if([n hasPrefix:@"lem"]||[n hasPrefix:@"msgp"]||[n containsString:@"controller"]||
+       [n containsString:@"cell"]||[n containsString:@"button"]||[n containsString:@"label"]||
+       [n containsString:@"icon"]||[n containsString:@"avatar"]||[n containsString:@"badge"])return NO;
+    BOOL meta=[n containsString:@"msg"]||[n containsString:@"messenger"]||
+      [n containsString:@"lightspeed"]||[n containsString:@"mds"]||[n containsString:@"hchkit"]||
+      [n containsString:@"fb"]||[n containsString:@"inapp"];
+    BOOL type=[n containsString:@"banner"]||[n containsString:@"toast"]||[n containsString:@"headsup"];
+    BOOL context=[n containsString:@"notification"]||[n containsString:@"inapp"]||
+      [n containsString:@"message"]||[n containsString:@"thread"]||[n containsString:@"headsup"];
+    return meta&&type&&context;
+}
+static void bannerRemove(UIView *v){
+    UIVisualEffectView *fx=objc_getAssociatedObject(v,&kBannerFX);
+    if(fx){
+        [fx removeFromSuperview];
+        id old=objc_getAssociatedObject(v,&kBannerFill);
+        if([v.backgroundColor isEqual:UIColor.clearColor])v.backgroundColor=old==NSNull.null?nil:old;
+        objc_setAssociatedObject(v,&kBannerFX,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(v,&kBannerFill,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    for(CALayer *layer in [v.layer.sublayers copy])if([layer.name isEqualToString:@"LEM.Rainbow.Rim"]){
+        [layer removeAllAnimations];[layer removeFromSuperlayer];
+    }
+    [bannerSurfaces removeObject:v];
+}
+static BOOL bannerGeometry(UIView *v){
+    if(!v.window||v.hidden||v.alpha<.01)return NO;
+    CGRect f=[v convertRect:v.bounds toView:v.window];
+    CGFloat w=v.window.bounds.size.width,h=v.bounds.size.height;
+    if(v.bounds.size.width<w*.68||v.bounds.size.width>w+1||h<44||h>116)return NO;
+    if(CGRectGetMinY(f)<-h||CGRectGetMaxY(f)>v.window.safeAreaInsets.top+180)return NO;
+    return YES;
+}
+static UIView *bannerFind(UIView *v,NSUInteger depth,NSUInteger *budget){
+    if(!v||!*budget||depth>5||v.hidden||v.alpha<.01)return nil;
+    --*budget;
+    if(bannerGeometry(v)){
+        CGFloat radius=v.layer.cornerRadius;
+        UIColor *bg=v.backgroundColor;
+        if([v isKindOfClass:UIVisualEffectView.class]||
+           objc_getAssociatedObject(v,&kBannerFX)||
+           (radius>=10&&bg&&CGColorGetAlpha(bg.CGColor)>.45))return v;
+    }
+    for(UIView *child in v.subviews){
+        UIView *found=bannerFind(child,depth+1,budget);
+        if(found)return found;
+    }
+    return nil;
+}
+static void bannerStyle(UIView *v){
+    if(!NSThread.isMainThread||!bannerSurfaces||!v)return;
+    if(!bannerEnabled()||!bannerGeometry(v)){bannerRemove(v);return;}
+    // Do not double-decorate a nested banner.
+    for(UIView *p=v.superview;p;p=p.superview)if([bannerSurfaces containsObject:p])return;
+    for(UIView *other in bannerSurfaces.allObjects)if(other!=v&&[other isDescendantOfView:v])return;
+    UIVisualEffectView *fx=objc_getAssociatedObject(v,&kBannerFX);
+    BOOL wantGlass=[MSGPPrefs.shared boolForKey:@"lem.rainbow.bannerGlass"];
+    if(!wantGlass&&fx){bannerRemove(v);fx=nil;}
+    CGFloat radius=v.layer.cornerRadius>5?v.layer.cornerRadius:v.bounds.size.height*.5;
+    UIView *target=v;
+    if([v isKindOfClass:UIVisualEffectView.class]){
+        target=v;
+    }else if(wantGlass){
+        // Reuse an existing material; otherwise replace only a plain solid fill.
+        for(UIView *child in v.subviews){
+            if(child!=fx&&[child isKindOfClass:UIVisualEffectView.class]&&
+               child.bounds.size.width>=v.bounds.size.width*.9&&child.bounds.size.height>=v.bounds.size.height*.9){
+                target=child;break;
+            }
+        }
+        if(target==v){
+            BOOL safe=YES;
+            for(UIView *p=v.superview;p;p=p.superview)if([p isKindOfClass:UIVisualEffectView.class]){safe=NO;break;}
+            UIColor *bg=v.backgroundColor;
+            if(!fx&&safe&&bg&&CGColorGetAlpha(bg.CGColor)>.45){
+                fx=makeGlass(NO,radius);
+                if(fx){
+                    objc_setAssociatedObject(v,&kBannerFX,fx,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    objc_setAssociatedObject(v,&kBannerFill,bg,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    fx.contentView.backgroundColor=[bg colorWithAlphaComponent:.18];
+                    fx.frame=v.bounds;fx.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+                    [v insertSubview:fx atIndex:0];
+                }
+            }
+            if(fx){
+                if(bg&&CGColorGetAlpha(bg.CGColor)>.45){
+                    objc_setAssociatedObject(v,&kBannerFill,bg,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    fx.contentView.backgroundColor=[bg colorWithAlphaComponent:.18];
+                }
+                v.backgroundColor=UIColor.clearColor;fx.frame=v.bounds;
+                fx.layer.cornerRadius=radius;target=fx;
+            }
+        }
+    }
+    // Rim only in fallback; never remove the host's native border.
+    CGFloat border=target.layer.borderWidth;
+    LEMRainbowApply(target,radius);
+    if(target!=fx)target.layer.borderWidth=border;
+    [bannerSurfaces addObject:v];
+    bannerProbe=[NSString stringWithFormat:@"%@ %.0fx%.0f | %@",NSStringFromClass(v.class),v.bounds.size.width,v.bounds.size.height,fx?@"native glass":@"existing surface"];
+}
+static void bannerApply(UIView *root){
+    if(!NSThread.isMainThread||!bannerSurfaces)return;
+    if(!root.window||!bannerEnabled()){
+        for(UIView *v in bannerSurfaces.allObjects)if(v==root||[v isDescendantOfView:root]||!v.window)bannerRemove(v);
+        return;
+    }
+    NSUInteger budget=100;
+    UIView *v=bannerFind(root,0,&budget);
+    if(v)bannerStyle(v);
+}
+static void installBannerHooks(void){
+    if(!bannerHooks)bannerHooks=[NSMutableSet new];
+    unsigned count=0;Class *classes=objc_copyClassList(&count);
+    if(!classes)return;
+    for(unsigned i=0;i<count;i++){
+        Class cls=classes[i];NSString *name=NSStringFromClass(cls);
+        if(!bannerClass(name)||[bannerHooks containsObject:name]||![cls isSubclassOfClass:UIView.class])continue;
+        // Hook only the top matching class, avoiding duplicate inherited hooks.
+        BOOL nested=NO;
+        for(Class p=class_getSuperclass(cls);p&&p!=UIView.class;p=class_getSuperclass(p))
+            if(bannerClass(NSStringFromClass(p))){nested=YES;break;}
+        if(nested)continue;
+        for(NSString *selector in @[@"layoutSubviews",@"didMoveToWindow"]){
+            SEL sel=NSSelectorFromString(selector);Method m=class_getInstanceMethod(cls,sel);
+            if(!m)continue;
+            IMP orig=method_getImplementation(m);
+            IMP imp=imp_implementationWithBlock(^(UIView *v){
+                ((void(*)(id,SEL))orig)(v,sel);bannerApply(v);
+            });
+            if(!class_addMethod(cls,sel,imp,method_getTypeEncoding(m)))class_replaceMethod(cls,sel,imp,method_getTypeEncoding(m));
+        }
+        [bannerHooks addObject:name];
+    }
+    free(classes);
+}
+
 __attribute__((constructor)) static void start(void){
     dispatch_async(dispatch_get_main_queue(), ^{
         headerHosts=[NSHashTable weakObjectsHashTable];menuHosts=[NSHashTable weakObjectsHashTable];menuCandidates=[NSMutableSet new];menuSeen=[NSMutableSet new];menuProbe=[NSMutableDictionary new];
+        bannerSurfaces=[NSHashTable weakObjectsHashTable];installBannerHooks();
         installMenus();
-        for(NSNumber *delay in @[@2,@8,@20,@45])dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay.doubleValue*NSEC_PER_SEC)),dispatch_get_main_queue(),^{installMenus();});
-        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){installMenus();}];
+        for(NSNumber *delay in @[@2,@8,@20,@45])dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay.doubleValue*NSEC_PER_SEC)),dispatch_get_main_queue(),^{installMenus();installBannerHooks();});
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){installMenus();installBannerHooks();}];
         [NSNotificationCenter.defaultCenter addObserverForName:MSGPSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
             rainbowSearchRefresh(rainbowSearchOwner);
+            for(UIView *v in bannerSurfaces.allObjects){bannerRemove(v);if(bannerEnabled())bannerStyle(v);}
             for(UIView *v in headerHosts.allObjects)if(!enabled())removeHeader(v);
             for(UIView *v in menuHosts.allObjects)if(!enabled())removeMenu(v);
             if(!chatHeaderEnabled())chatHeaderRemove();else if(chatHeaderOwner){chatHeaderLast=0;LEMChatHeaderApply(chatHeaderOwner);}
@@ -421,7 +573,7 @@ NSString *LEMHeaderMenuReport(void){
  NSMutableArray *hits=[NSMutableArray new];
  for(UIView *v in menuHosts.allObjects)if(objc_getAssociatedObject(v,&kMenuFX))[hits addObject:NSStringFromClass(v.class)];
  NSUInteger header=0;for(UIView *v in headerHosts.allObjects)if(objc_getAssociatedObject(v,&kHeaderFX))header++;
- return [NSString stringWithFormat:@"Header glass: %lu\nChat header: %@\nMenu glass: %@\nMenu seen: %@\nMenu candidates: %@\nMenu probes: %@",(unsigned long)header,chatHeaderProbe,[hits componentsJoinedByString:@", "],[[[menuSeen allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "],[[[menuCandidates allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "]?:@"none",[[menuProbe allValues] componentsJoinedByString:@" | "]];
+ return [NSString stringWithFormat:@"Banner rainbow: %@ | hooks %lu\nHeader glass: %lu\nChat header: %@\nMenu glass: %@\nMenu seen: %@\nMenu candidates: %@\nMenu probes: %@",bannerProbe,(unsigned long)bannerHooks.count,(unsigned long)header,chatHeaderProbe,[hits componentsJoinedByString:@", "],[[[menuSeen allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "],[[[menuCandidates allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "]?:@"none",[[menuProbe allValues] componentsJoinedByString:@" | "]];
 }
 
 
