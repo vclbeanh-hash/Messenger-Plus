@@ -161,6 +161,22 @@ static void safeSearchScan(UIView *v,UIWindow *w,NSUInteger depth,NSUInteger *bu
 static __weak CALayer *inboxSearchFillLayer;
 static UIColor *inboxSearchOriginal,*inboxSearchApplied;
 static BOOL inboxSearchShape;
+static __weak CALayer *inboxImageLayer;
+static float inboxImageOriginal,inboxImageApplied;
+static void inboxRestoreImage(void){
+    CALayer *l=inboxImageLayer;
+    if(l&&fabsf(l.opacity-inboxImageApplied)<.001f){[CATransaction begin];[CATransaction setDisableActions:YES];l.opacity=inboxImageOriginal;[CATransaction commit];}
+    inboxImageLayer=nil;
+}
+static void inboxFadeImage(CALayer *l){
+    if(l!=inboxImageLayer)inboxRestoreImage();
+    if(!l)return;
+    if(l!=inboxImageLayer||fabsf(l.opacity-inboxImageApplied)>.001f)inboxImageOriginal=l.opacity;
+    inboxImageLayer=l;
+    CGFloat clarity=LEMRainbowValue(@"lem.rainbow.transparency");
+    inboxImageApplied=inboxImageOriginal*MAX(.12,.44-.32*clarity);
+    [CATransaction begin];[CATransaction setDisableActions:YES];l.opacity=inboxImageApplied;[CATransaction commit];
+}
 static CGColorRef inboxFillColor(CALayer *layer,BOOL shape){
     return shape?((CAShapeLayer *)layer).fillColor:layer.backgroundColor;
 }
@@ -192,7 +208,7 @@ static void inboxFadeFill(CALayer *layer,BOOL shape){
     // touch the host alpha, text, background images, or private effect views.
     CGFloat clarity=LEMRainbowValue(@"lem.rainbow.transparency");
     CGFloat originalAlpha=CGColorGetAlpha(inboxSearchOriginal.CGColor);
-    CGFloat factor=MAX(.32,1.0-clarity*.70);
+    CGFloat factor=MAX(.12,.44-clarity*.32);
     UIColor *desired=[inboxSearchOriginal colorWithAlphaComponent:originalAlpha*factor];
     if(!CGColorEqualToColor(current,desired.CGColor))inboxSetFill(layer,shape,desired);
     inboxSearchApplied=desired;
@@ -218,7 +234,7 @@ static void inboxLayerScan(CALayer *layer,UIView *host,UIWindow *w,CGRect logo,N
     // A shape layer is accepted only if it has a capsule-like path extent
     // and is inside a search-related host; do not change arbitrary shapes.
     BOOL semantic=safeSearchAncestor(host)||[NSStringFromClass(host.class) rangeOfString:@"search" options:NSCaseInsensitiveSearch].location!=NSNotFound;
-    if(color&&CGColorGetAlpha(color)>.20&&!layer.contents&&(rounded||(isShape&&semantic))&&inboxCapsuleRect(r,logo,w.bounds.size.width)){
+    if(color&&(CGColorGetAlpha(color)>.20||layer==inboxSearchFillLayer)&&!layer.contents&&(rounded||(isShape&&semantic))&&inboxCapsuleRect(r,logo,w.bounds.size.width)){
         CGFloat value=120+(semantic?15:0)+(rounded?10:0)-fabs((w.bounds.size.width-r.size.width)*.5-21)*2-fabs(r.size.height-44);
         if(value>*score){*best=host;*fill=layer;*shape=isShape;*rect=[layer convertRect:b toLayer:host.layer];*score=value;}
     }
@@ -247,12 +263,33 @@ static void inboxSearchScan(UIView *v,UIWindow *w,CGRect logo,NSUInteger depth,N
     // Unlike B3.4, the inbox search can live inside a scroll header.
     for(UIView *child in v.subviews)inboxSearchScan(child,w,logo,depth+1,budget,best,fill,shape,rect,score);
 }
+// B3.6: only fade a dedicated background image inside the confirmed search capsule.
+static void inboxImageScan(CALayer *l,UIView *scope,CGRect rect,NSUInteger depth,NSUInteger *budget,CALayer *__strong *best,CGFloat *score){
+    if(!l||!*budget||depth>7||l.hidden||l.opacity<.03||[l.name hasPrefix:@"LEM."])return;
+    --*budget;
+    id delegate=l.delegate;
+    if([l isKindOfClass:CATextLayer.class]||[l isKindOfClass:CAGradientLayer.class])return;
+    if([delegate isKindOfClass:UIView.class]){
+        UIView *v=delegate;
+        if(v!=scope&&([v isKindOfClass:UIControl.class]||[v isKindOfClass:UILabel.class]||[v isKindOfClass:UITextView.class]||[v isKindOfClass:UIVisualEffectView.class]))return;
+    }
+    CGRect f=[l convertRect:l.bounds toLayer:scope.layer];
+    BOOL same=f.size.width>=rect.size.width*.94&&f.size.width<=rect.size.width*1.06&&fabs(f.size.height-rect.size.height)<=4&&fabs(CGRectGetMidX(f)-CGRectGetMidX(rect))<=4&&fabs(CGRectGetMidY(f)-CGRectGetMidY(rect))<=4;
+    BOOL imageView=[delegate isKindOfClass:UIImageView.class]&&((UIImageView *)delegate).subviews.count==0&&!((UIImageView *)delegate).userInteractionEnabled;
+    BOOL namedBackground=[l.name.lowercaseString containsString:@"background"]||[l.name.lowercaseString containsString:@"fill"];
+    BOOL standalone=! [delegate isKindOfClass:UIView.class] && (namedBackground||l.cornerRadius>=l.bounds.size.height*.27);
+    if(l!=scope.layer&&same&&l.contents&&l.sublayers.count==0&&(imageView||standalone)){
+        CGFloat s=(imageView?20:10)-fabs(f.size.width-rect.size.width)-fabs(f.size.height-rect.size.height);
+        if(s>*score){*best=l;*score=s;}
+    }
+    for(CALayer *sub in l.sublayers)inboxImageScan(sub,scope,rect,depth+1,budget,best,score);
+}
 static void rainbowSearchRefresh(UIView *owner){
     if(!NSThread.isMainThread||!searchDecorated)return;
     if(owner)rainbowSearchOwner=owner;
     if(!searchEnabled()){
         for(UIView *v in searchDecorated.allObjects)safeSearchRemove(v);
-        inboxRestoreFill();
+        inboxRestoreFill();inboxRestoreImage();
         rainbowSearchProbe=@"off";nativeSearchProbe=@"off";return;
     }
     NSMutableSet<UIView *> *keep=[NSMutableSet new];BOOL foundInbox=NO;
@@ -271,15 +308,19 @@ static void rainbowSearchRefresh(UIView *owner){
                 CALayer *fill=nil;BOOL shape=NO;CGFloat inboxScore=-CGFLOAT_MAX;NSUInteger inboxBudget=1800;
                 inboxSearchScan(w,w,logo,0,&inboxBudget,&target,&fill,&shape,&rect,&inboxScore);
                 if(!target){rainbowSearchProbe=@"B3.5 no confirmed inbox capsule";continue;}
-                if(!foundInbox){inboxFadeFill(fill,shape);foundInbox=YES;}
-                rainbowSearchProbe=[NSString stringWithFormat:@"%@ / %@ %.0fx%.0f | %@",NSStringFromClass(target.class),fill?NSStringFromClass(fill.class):@"wrapper",rect.size.width,rect.size.height,fill?@"native fill faded":@"rim only"];
+                if(!foundInbox){
+                    CALayer *image=nil;CGFloat imageScore=-CGFLOAT_MAX;NSUInteger imageBudget=100;
+                    if(!fill)inboxImageScan(target.layer,target,rect,0,&imageBudget,&image,&imageScore);
+                    inboxFadeFill(fill,shape);inboxFadeImage(image);foundInbox=YES;
+                    rainbowSearchProbe=[NSString stringWithFormat:@"%@ / %@ %.0fx%.0f | %@",NSStringFromClass(target.class),fill?NSStringFromClass(fill.class):image?NSStringFromClass(image.class):@"wrapper",rect.size.width,rect.size.height,fill?@"B3.6 native fill faded":image?@"B3.6 background image faded":@"rim only"];
+                }
             }else{
                 nativeSearchProbe=[NSString stringWithFormat:@"%@ %.0fx%.0f | rim only",NSStringFromClass(target.class),rect.size.width,rect.size.height];
             }
             safeSearchDraw(target,rect);[keep addObject:target];
         }
     }
-    if(!foundInbox)inboxRestoreFill();
+    if(!foundInbox){inboxRestoreFill();inboxRestoreImage();}
     for(UIView *v in searchDecorated.allObjects)if(![keep containsObject:v])safeSearchRemove(v);
 }
 static void rainbowSearchSchedule(UIView *owner){rainbowSearchOwner=owner;}
