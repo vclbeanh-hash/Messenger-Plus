@@ -1,4 +1,4 @@
-// LEM Rainbow Glass B1: recolour existing glass only; no new material views.
+// LEM Rainbow Glass B2: recolour existing glass only; no new material views.
 #pragma once
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -19,7 +19,15 @@ static inline NSArray *LEMRainbowColors(NSUInteger phase) {
         [UIColor colorWithRed:.37 green:.40 blue:1 alpha:1],
         [UIColor colorWithRed:.85 green:.35 blue:1 alpha:1]];
     NSMutableArray *result=[NSMutableArray arrayWithCapacity:7];
-    for(NSUInteger i=0;i<7;i++) [result addObject:(__bridge id)palette[(i+phase)%7].CGColor];
+    for(NSUInteger i=0;i<7;i++){
+        UIColor *color=palette[(i+phase)%7];
+        if(i==(7-phase%7)%7){
+            CGFloat r=0,g=0,b=0,alpha=0;
+            if([color getRed:&r green:&g blue:&b alpha:&alpha])
+                color=[UIColor colorWithRed:r+(1-r)*.38 green:g+(1-g)*.38 blue:b+(1-b)*.38 alpha:1];
+        }
+        [result addObject:(__bridge id)color.CGColor];
+    }
     return result;
 }
 static inline void LEMRainbowApply(UIView *glass, CGFloat radius) {
@@ -43,7 +51,9 @@ static inline void LEMRainbowApply(UIView *glass, CGFloat radius) {
     [CATransaction begin];[CATransaction setDisableActions:YES];
     if(rim.superlayer!=glass.layer)[glass.layer addSublayer:rim];
     rim.frame=glass.bounds;rim.opacity=(float)strength;
-    CGFloat width=.8+strength*1.0;
+    BOOL neon=[MSGPPrefs.shared boolForKey:@"lem.rainbow.neon"];
+    CGFloat width=neon?1.0+strength*1.15:.55+strength*.65;
+    rim.opacity=(float)(neon?MIN(1,strength*1.45):strength);
     CGRect b=CGRectInset(rim.bounds,width*.5,width*.5);
     CAShapeLayer *mask=(CAShapeLayer *)rim.mask;mask.frame=rim.bounds;
     CGFloat r=MAX(0,MIN(radius-width*.5,MIN(b.size.width,b.size.height)*.5));
@@ -63,5 +73,7 @@ static inline void LEMRainbowApply(UIView *glass, CGFloat radius) {
     for(NSUInteger i=0;i<=7;i++)[frames addObject:LEMRainbowColors(i)];
     CAKeyframeAnimation *flow=[CAKeyframeAnimation animationWithKeyPath:@"colors"];
     flow.values=frames;flow.duration=duration;flow.repeatCount=HUGE_VALF;
-    flow.calculationMode=kCAAnimationLinear;[rim addAnimation:flow forKey:@"LEM.Rainbow.Flow"];
+    flow.calculationMode=kCAAnimationLinear;
+    flow.beginTime=[rim convertTime:CACurrentMediaTime()-fmod(CACurrentMediaTime(),duration) fromLayer:nil];
+    [rim addAnimation:flow forKey:@"LEM.Rainbow.Flow"];
 }
