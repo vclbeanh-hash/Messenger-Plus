@@ -66,14 +66,23 @@ static void collectButtons(UIView *root,UIView *v,CGRect logo,NSMutableArray<UIV
     for(UIView *c in v.subviews)collectButtons(root,c,logo,out,depth+1);
 }
 
-// Rainbow search: decorate only the existing inbox capsule, without changing
-// its material, text, layout, responder chain or touch handling.
+// B3.1: match the filled inner search capsule, never the transparent outer wrapper.
 static __weak UIView *rainbowSearchOwner;
 static __weak UIView *rainbowSearchSurface;
 static CFTimeInterval rainbowSearchLast;
 static BOOL rainbowSearchPending;
+static char kSearchFX,kSearchOldFill;
+static NSString *rainbowSearchProbe=@"waiting for inbox";
 static void rainbowSearchRemove(void) {
     UIView *v=rainbowSearchSurface;
+    UIVisualEffectView *fx=objc_getAssociatedObject(v,&kSearchFX);
+    if(fx){
+        [fx removeFromSuperview];
+        UIColor *old=objc_getAssociatedObject(v,&kSearchOldFill);
+        if([v.backgroundColor isEqual:UIColor.clearColor]&&old)v.backgroundColor=old;
+        objc_setAssociatedObject(v,&kSearchFX,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(v,&kSearchOldFill,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     for(CALayer *layer in [v.layer.sublayers copy]){
         if([layer.name isEqualToString:@"LEM.Rainbow.Rim"]){
             [layer removeAllAnimations];[layer removeFromSuperlayer];
@@ -89,50 +98,87 @@ static BOOL rainbowSearchSemantic(UIView *v, NSUInteger depth, NSUInteger *budge
     for(UIView *c in v.subviews)if(rainbowSearchSemantic(c,depth+1,budget))return YES;
     return NO;
 }
+static UIColor *searchFill(UIView *v){
+    UIColor *bg=v.backgroundColor;
+    if(bg&&CGColorGetAlpha(bg.CGColor)>.25)return bg;
+    CGColorRef color=v.layer.backgroundColor;
+    return color&&CGColorGetAlpha(color)>.25?[UIColor colorWithCGColor:color]:nil;
+}
 static void rainbowSearchScan(UIView *v, UIWindow *w, CGRect logo, NSUInteger depth, NSUInteger *budget, UIView *__strong *best, CGFloat *score){
     if(!v||!*budget||depth>16||v.hidden||v.alpha<.01)return;
     --*budget;
+    if(v==objc_getAssociatedObject(rainbowSearchSurface,&kSearchFX))return;
     CGRect r=[v convertRect:v.bounds toView:w];
     CGFloat dy=CGRectGetMinY(r)-CGRectGetMaxY(logo);
-    CGFloat ww=w.bounds.size.width;
+    CGFloat ww=w.bounds.size.width, inset=(ww-r.size.width)*.5;
     if(v!=w && !CGRectIntersectsRect(r,CGRectMake(0,CGRectGetMaxY(logo)-3,ww,106)))return;
-    if(dy>=-3&&dy<=55&&r.size.width>=ww*.72&&r.size.width<=ww*.98&&
-       r.size.height>=33&&r.size.height<=56&&fabs(CGRectGetMidX(r)-ww*.5)<24){
-        CGFloat radius=v.layer.cornerRadius;
+    BOOL material=[v isKindOfClass:UIVisualEffectView.class];
+    BOOL owned=objc_getAssociatedObject(v,&kSearchFX)!=nil;
+    if(dy>=-3&&dy<=55&&inset>=12&&inset<=38&&r.size.width>=ww*.72&&
+       r.size.height>=32&&r.size.height<=54&&fabs(CGRectGetMidX(r)-ww*.5)<12&&
+       (v.layer.cornerRadius>=r.size.height*.27||material||owned)&&
+       (searchFill(v)||material||owned)){
         NSUInteger checkBudget=80;
         BOOL semantic=rainbowSearchSemantic(v,0,&checkBudget);
-        BOOL capsule=radius>=r.size.height*.30;
-        if(!semantic){
-            for(UIView *p=v.superview;p&&p!=w;p=p.superview){
-                if([NSStringFromClass(p.class) rangeOfString:@"search" options:NSCaseInsensitiveSearch].location!=NSNotFound){semantic=YES;break;}
-                if(p.bounds.size.height>110)break;
-            }
+        for(UIView *p=v.superview;!semantic&&p&&p!=w;p=p.superview){
+            if([NSStringFromClass(p.class) rangeOfString:@"search" options:NSCaseInsensitiveSearch].location!=NSNotFound)semantic=YES;
+            if(p.bounds.size.height>110)break;
         }
-        // Require an actual search-related view or rounded capsule in the
-        // single band immediately below the inbox wordmark.
-        if(semantic||capsule){
-            CGFloat candidate=(semantic?60:0)+(capsule?40:0)-fabs(dy-15)*.4;
-            if(candidate>*score){*best=v;*score=candidate;}
-        }
+        // Favor the visible ~20pt inset capsule. Require real fill, not a
+        // geometrically matching transparent container.
+        CGFloat candidate=(semantic?35:0)+(owned?5:0)+(material?3:0)-fabs(inset-20)*2-fabs(dy-15)*.4;
+        if(candidate>*score){*best=v;*score=candidate;}
     }
     for(UIView *child in v.subviews)rainbowSearchScan(child,w,logo,depth+1,budget,best,score);
 }
 static void rainbowSearchRefresh(UIView *owner){
     if(!NSThread.isMainThread)return;
-    if(!owner.window||owner.hidden||![MSGPPrefs.shared boolForKey:@"lem.rainbow.enabled"]||
-       ![MSGPPrefs.shared boolForKey:@"lem.rainbow.search"]){rainbowSearchRemove();return;}
+    if(!owner.window||owner.hidden||!enabled()||![MSGPPrefs.shared boolForKey:@"lem.rainbow.enabled"]||
+       ![MSGPPrefs.shared boolForKey:@"lem.rainbow.search"]){rainbowSearchRemove();rainbowSearchProbe=@"off / detached";return;}
     UIWindow *w=owner.window;
     CGRect logo=[owner convertRect:owner.bounds toView:w];
     if(CGRectGetMinY(logo)<0||CGRectGetMaxY(logo)>180){rainbowSearchRemove();return;}
     UIView *best=nil;CGFloat score=-CGFLOAT_MAX;NSUInteger budget=1200;
     rainbowSearchScan(w,w,logo,0,&budget,&best,&score);
     if(best!=rainbowSearchSurface)rainbowSearchRemove();
-    if(!best)return;
+    if(!best){rainbowSearchProbe=@"no safe filled inner capsule";return;}
     rainbowSearchSurface=best;
-    CGFloat original=best.layer.borderWidth;
-    LEMRainbowApply(best,best.bounds.size.height*.5);
-    // Unlike our owned glass effects this is Messenger's native search view.
-    best.layer.borderWidth=original;
+    CGFloat radius=best.bounds.size.height*.5;
+    UIView *target=best;
+    UIVisualEffectView *fx=objc_getAssociatedObject(best,&kSearchFX);
+    // Never insert a visual effect into an existing effect or UIKit text field.
+    BOOL safe=![best isKindOfClass:UIVisualEffectView.class]&&
+              ![best isKindOfClass:UITextField.class]&&![best isKindOfClass:UISearchBar.class];
+    for(UIView *p=best.superview;p&&p!=w;p=p.superview)if([p isKindOfClass:UIVisualEffectView.class]){safe=NO;break;}
+    for(UIView *child in best.subviews)if(child!=fx&&[child isKindOfClass:UIVisualEffectView.class]){safe=NO;break;}
+    if(safe){
+        UIColor *bg=searchFill(best);
+        if(!fx&&bg){
+            fx=makeGlass(YES,radius);
+            if(fx){
+                objc_setAssociatedObject(best,&kSearchFX,fx,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(best,&kSearchOldFill,bg,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                fx.userInteractionEnabled=NO;fx.accessibilityElementsHidden=YES;
+                fx.frame=best.bounds;fx.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+                [best insertSubview:fx atIndex:0];
+            }
+        }
+        if(fx){
+            if(bg)objc_setAssociatedObject(best,&kSearchOldFill,bg,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            UIColor *old=objc_getAssociatedObject(best,&kSearchOldFill);
+            fx.contentView.backgroundColor=[old colorWithAlphaComponent:.12];
+            best.backgroundColor=UIColor.clearColor;
+            fx.frame=best.bounds;fx.layer.cornerRadius=radius;
+            target=fx;
+        }
+    }else if(fx){rainbowSearchRemove();rainbowSearchSurface=best;fx=nil;}
+    if(target!=best){
+        for(CALayer *l in [best.layer.sublayers copy])if([l.name isEqualToString:@"LEM.Rainbow.Rim"]){[l removeAllAnimations];[l removeFromSuperlayer];}
+    }
+    CGFloat original=target.layer.borderWidth;
+    LEMRainbowApply(target,radius);
+    if(target==best)target.layer.borderWidth=original;
+    rainbowSearchProbe=[NSString stringWithFormat:@"%@ %.0fx%.0f | %@",NSStringFromClass(best.class),best.bounds.size.width,best.bounds.size.height,fx?@"inner glass":@"inner rim only"];
 }
 static void rainbowSearchSchedule(UIView *owner){
     rainbowSearchOwner=owner;
@@ -582,7 +628,7 @@ NSString *LEMHeaderMenuReport(void){
  NSMutableArray *hits=[NSMutableArray new];
  for(UIView *v in menuHosts.allObjects)if(objc_getAssociatedObject(v,&kMenuFX))[hits addObject:NSStringFromClass(v.class)];
  NSUInteger header=0;for(UIView *v in headerHosts.allObjects)if(objc_getAssociatedObject(v,&kHeaderFX))header++;
- return [NSString stringWithFormat:@"Banner rainbow: %@ | hooks %lu\nHeader glass: %lu\nChat header: %@\nMenu glass: %@\nMenu seen: %@\nMenu candidates: %@\nMenu probes: %@",bannerProbe,(unsigned long)bannerHooks.count,(unsigned long)header,chatHeaderProbe,[hits componentsJoinedByString:@", "],[[[menuSeen allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "],[[[menuCandidates allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "]?:@"none",[[menuProbe allValues] componentsJoinedByString:@" | "]];
+ return [NSString stringWithFormat:@"Search rainbow: %@\nBanner rainbow: %@ | hooks %lu\nHeader glass: %lu\nChat header: %@\nMenu glass: %@\nMenu seen: %@\nMenu candidates: %@\nMenu probes: %@",rainbowSearchProbe,bannerProbe,(unsigned long)bannerHooks.count,(unsigned long)header,chatHeaderProbe,[hits componentsJoinedByString:@", "],[[[menuSeen allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "],[[[menuCandidates allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "]?:@"none",[[menuProbe allValues] componentsJoinedByString:@" | "]];
 }
 
 
