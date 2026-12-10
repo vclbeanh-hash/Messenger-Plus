@@ -1,7 +1,7 @@
 #import <UIKit/UIKit.h>
 #import "MSGPPrefs.h"
 static NSArray<NSString *> *glassKeys(void){
-    return @[@"lem.glass.bubbleFill",@"lem.glass.inputFill",@"lem.glass.edge",@"lem.glass.titleClarity",@"lem.glass.callsClarity",@"lem.glass.headerEdge"];
+    return @[@"lem.glass.bubbleFill",@"lem.glass.inputFill",@"lem.glass.edge",@"lem.glass.titleClarity",@"lem.glass.callsClarity",@"lem.glass.headerEdge",@"lem.rainbow.speed",@"lem.rainbow.intensity",@"lem.rainbow.transparency"];
 }
 @interface LEMGlassControls : UIViewController
 @property(nonatomic,strong) NSMutableArray<UILabel *> *values;
@@ -9,17 +9,17 @@ static NSArray<NSString *> *glassKeys(void){
 @end
 @implementation LEMGlassControls
 - (void)viewDidLoad{
-    [super viewDidLoad];self.title=@"Liquid Glass 2.0";self.view.backgroundColor=UIColor.systemBackgroundColor;
+    [super viewDidLoad];self.title=@"Rainbow Glass 1.0";self.view.backgroundColor=UIColor.systemBackgroundColor;
     self.values=[NSMutableArray new];self.sliders=[NSMutableArray new];
     UIScrollView *scroll=[UIScrollView new];scroll.translatesAutoresizingMaskIntoConstraints=NO;[self.view addSubview:scroll];
     UIStackView *stack=[UIStackView new];stack.axis=UILayoutConstraintAxisVertical;stack.spacing=12;stack.translatesAutoresizingMaskIntoConstraints=NO;[scroll addSubview:stack];
     UILayoutGuide *safe=self.view.safeAreaLayoutGuide,*content=scroll.contentLayoutGuide,*frame=scroll.frameLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[[scroll.topAnchor constraintEqualToAnchor:safe.topAnchor],[scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],[scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],[scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],[stack.topAnchor constraintEqualToAnchor:content.topAnchor constant:20],[stack.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-24],[stack.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:20],[stack.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-20],[stack.widthAnchor constraintEqualToAnchor:frame.widthAnchor constant:-40]]];
-    NSArray *names=@[@"Màu nền còn lại của bong bóng",@"Màu nền còn lại của ô nhập",@"Độ sáng viền kính",@"Độ trong kính avatar + tên",@"Độ trong kính gọi thoại + video",@"Độ sáng viền header"];
+    NSArray *names=@[@"Màu nền còn lại của bong bóng",@"Màu nền còn lại của ô nhập",@"Độ sáng viền kính",@"Độ trong kính avatar + tên",@"Độ trong kính gọi thoại + video",@"Độ sáng viền header",@"Tốc độ chuyển màu",@"Cường độ cầu vồng",@"Độ trong màu nền cầu vồng"];
     NSArray *keys=glassKeys();
     for(NSUInteger i=0;i<keys.count;i++){
-        if(i==0||i==3){
-            UILabel *heading=[UILabel new];heading.text=i==0?@"KÍNH TIN NHẮN":@"KÍNH HEADER CỐ ĐỊNH";heading.font=[UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];heading.textColor=UIColor.secondaryLabelColor;[stack addArrangedSubview:heading];
+        if(i==0||i==3||i==6){
+            UILabel *heading=[UILabel new];heading.text=i==0?@"KÍNH TIN NHẮN":(i==3?@"KÍNH HEADER CỐ ĐỊNH":@"RAINBOW GLASS");heading.font=[UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];heading.textColor=UIColor.secondaryLabelColor;[stack addArrangedSubview:heading];
         }
         UILabel *label=[UILabel new];label.text=names[i];label.numberOfLines=0;
         UILabel *value=[UILabel new];value.font=[UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightMedium];value.textColor=UIColor.secondaryLabelColor;
