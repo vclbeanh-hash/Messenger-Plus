@@ -739,6 +739,8 @@ static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
                 MSGPSwitchRow(@"lem.chat.nativeGlass", @"Liquid Glass 2.0", @"Ô nhập, bong bóng, header và menu nhấn giữ", @"sparkles"),
                 MSGPSwitchRow(@"lem.glass.chatHeader", @"Kính tên và nút gọi", @"Hai cụm bo tròn ngang trong chat", @"capsule"),
                 MSGPSwitchRow(@"lem.rainbow.enabled", @"Kính cầu vồng 7 màu", @"Đổi màu tất cả kính LEM đang bật", @"rainbow"),
+                MSGPSwitchRow(@"lem.rainbow.banner", @"Rainbow thông báo nổi", @"Viền 7 màu cho banner trong Messenger", @"bell"),
+                MSGPSwitchRow(@"lem.rainbow.bannerGlass", @"Kính nền thông báo", @"Tắt để chỉ dùng viền; giữ chữ và thao tác gốc", @"drop"),
                 MSGPSwitchRow(@"lem.rainbow.search", @"Rainbow tìm kiếm", @"Viền 7 màu trên thanh tìm kiếm gốc", @"magnifyingglass"),
                 MSGPSwitchRow(@"lem.rainbow.neon", @"Neon Rainbow", @"Viền sáng và dày hơn; tắt để dùng Crystal", @"sparkles"),
                 MSGPSwitchRow(@"lem.rainbow.full", @"Full Rainbow", @"Tô nhẹ nền kính; tắt để chỉ đổi màu viền", @"paintpalette"),
@@ -1050,7 +1052,7 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
 }
 
 - (void)exportLEMDebug {
-    NSString *report=[NSString stringWithFormat:@"LEM Rainbow Glass B2.1 • Debug\n%@\n%@\n%@\n%@\n%@\n%@\n%@\n%@",LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMChatWallpaperReport(),LEMCleanReport(),LEMPrivacyReport(),LEMUIPickHistory(),LEMVoiceReport()];
+    NSString *report=[NSString stringWithFormat:@"LEM Rainbow Glass B3 • Debug\n%@\n%@\n%@\n%@\n%@\n%@\n%@\n%@",LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMChatWallpaperReport(),LEMCleanReport(),LEMPrivacyReport(),LEMUIPickHistory(),LEMVoiceReport()];
     NSURL *url=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"LEM-Debug-%@.txt",NSUUID.UUID.UUIDString]]];
     if(![report writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil])return;
     UIActivityViewController *share=[[UIActivityViewController alloc]initWithActivityItems:@[url] applicationActivities:nil];
