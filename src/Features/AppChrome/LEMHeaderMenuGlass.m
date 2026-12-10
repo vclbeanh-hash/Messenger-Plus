@@ -546,9 +546,11 @@ static void bannerStyle(UIView *v){
             if(!fx&&safe&&bg&&CGColorGetAlpha(bg.CGColor)>.45){
                 fx=makeGlass(NO,radius);
                 if(fx){
+                    Class cls=NSClassFromString(@"UIGlassEffect");SEL sel=NSSelectorFromString(@"effectWithStyle:");
+                    if([cls respondsToSelector:sel]){id effect=((id(*)(id,SEL,NSInteger))objc_msgSend)(cls,sel,1);if([effect isKindOfClass:UIVisualEffect.class])fx.effect=effect;}
                     objc_setAssociatedObject(v,&kBannerFX,fx,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     objc_setAssociatedObject(v,&kBannerFill,bg,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    fx.contentView.backgroundColor=[bg colorWithAlphaComponent:.18];
+                    fx.contentView.backgroundColor=[bg colorWithAlphaComponent:.08];
                     fx.frame=v.bounds;fx.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
                     [v insertSubview:fx atIndex:0];
                 }
@@ -556,7 +558,7 @@ static void bannerStyle(UIView *v){
             if(fx){
                 if(bg&&CGColorGetAlpha(bg.CGColor)>.45){
                     objc_setAssociatedObject(v,&kBannerFill,bg,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    fx.contentView.backgroundColor=[bg colorWithAlphaComponent:.18];
+                    fx.contentView.backgroundColor=[bg colorWithAlphaComponent:.08];
                 }
                 v.backgroundColor=UIColor.clearColor;fx.frame=v.bounds;
                 fx.layer.cornerRadius=radius;target=fx;
@@ -609,10 +611,72 @@ static void installBannerHooks(void){
     free(classes);
 }
 
+
+// B3.2 fallback: the transient in-app banner can be a generic Swift/UIView
+// with no banner class name. Recognize its compact top overlay geometry and
+// avatar + two stacked text surfaces, without reading their contents.
+static NSString *bannerFallbackProbe=@"no candidate";
+static NSUInteger bannerFallbackHits=0;
+static void bannerParts(UIView *root, UIView *v, NSUInteger depth, NSUInteger *budget, BOOL *avatar, NSMutableArray<NSValue *> *rows){
+    if(!v||!*budget||depth>5||v.hidden||v.alpha<.05)return;
+    --*budget;
+    CGRect f=[v convertRect:v.bounds toView:root];
+    CGFloat h=root.bounds.size.height;
+    NSString *name=NSStringFromClass(v.class).lowercaseString;
+    if(v!=root){
+        BOOL image=[v isKindOfClass:UIImageView.class]||[name containsString:@"avatar"]||[name containsString:@"profilephoto"]||[name containsString:@"profilepicture"]||v.layer.cornerRadius>=MIN(f.size.width,f.size.height)*.35;
+        if(image&&f.size.width>=h*.38&&f.size.width<=h*.9&&fabs(f.size.width-f.size.height)<=8&&CGRectGetMinX(f)>=0&&CGRectGetMaxX(f)<=root.bounds.size.width*.25)*avatar=YES;
+        BOOL text=[v isKindOfClass:UILabel.class]||[v isKindOfClass:UITextView.class]||[name containsString:@"text"]||[name containsString:@"label"]||(v.accessibilityTraits&UIAccessibilityTraitStaticText);
+        if(text&&CGRectGetMinX(f)>=root.bounds.size.width*.13&&f.size.height>=9&&f.size.height<=32&&f.size.width>=12&&CGRectGetMaxY(f)<=h+2){
+            BOOL duplicate=NO;
+            for(NSValue *old in rows)if(fabs(CGRectGetMidY(old.CGRectValue)-CGRectGetMidY(f))<5){duplicate=YES;break;}
+            if(!duplicate)[rows addObject:[NSValue valueWithCGRect:f]];
+        }
+    }
+    for(UIView *child in v.subviews)bannerParts(root,child,depth+1,budget,avatar,rows);
+}
+static void bannerOverlayScan(UIView *v, UIWindow *w, NSUInteger depth, NSUInteger *budget, UIView *__strong *best, CGFloat *score){
+    if(!v||!*budget||depth>18||v.hidden||v.alpha<.05)return;
+    --*budget;
+    if([v isKindOfClass:UIScrollView.class]||[v isKindOfClass:UITextField.class]||[v isKindOfClass:UISearchBar.class]||[v isKindOfClass:UIVisualEffectView.class])return;
+    CGRect f=[v convertRect:v.bounds toView:w];
+    CGFloat ww=w.bounds.size.width,h=f.size.height,inset=(ww-f.size.width)*.5,top=w.safeAreaInsets.top;
+    if(v!=w&&!CGRectIntersectsRect(f,CGRectMake(0,MAX(0,top-10),ww,170)))return;
+    UIColor *fill=v.backgroundColor;
+    BOOL owned=objc_getAssociatedObject(v,&kBannerFX)!=nil;
+    if(v!=w&&inset>=10&&inset<=34&&fabs(CGRectGetMidX(f)-ww*.5)<=9&&
+       h>=49&&h<=84&&CGRectGetMinY(f)>=MAX(12,top-8)&&CGRectGetMinY(f)<=top+88&&
+       v.layer.cornerRadius>=h*.32&&(owned||(fill&&CGColorGetAlpha(fill.CGColor)>.45))){
+        BOOL avatar=NO;NSMutableArray<NSValue *> *rows=[NSMutableArray new];NSUInteger partsBudget=100;
+        bannerParts(v,v,0,&partsBudget,&avatar,rows);
+        bannerFallbackProbe=[NSString stringWithFormat:@"%@ %.0fx%.0f | avatar %d | rows %lu",NSStringFromClass(v.class),f.size.width,h,avatar,(unsigned long)rows.count];
+        if(avatar&&rows.count>=2){
+            CGFloat value=100-fabs(inset-20)-fabs(h-60)*.5+(owned?10:0);
+            if(value>*score){*best=v;*score=value;}
+        }
+    }
+    for(UIView *child in [v.subviews reverseObjectEnumerator])bannerOverlayScan(child,w,depth+1,budget,best,score);
+}
+static void bannerFallbackTick(void){
+    if(!bannerEnabled()||UIApplication.sharedApplication.applicationState!=UIApplicationStateActive)return;
+    for(UIView *v in bannerSurfaces.allObjects)if(!bannerGeometry(v))bannerRemove(v);
+    for(UIScene *scene in UIApplication.sharedApplication.connectedScenes){
+        if(![scene isKindOfClass:UIWindowScene.class]||scene.activationState!=UISceneActivationStateForegroundActive)continue;
+        for(UIWindow *w in ((UIWindowScene *)scene).windows){
+            if(w.hidden||w.alpha<.05||!w.rootViewController||w.windowLevel>UIWindowLevelAlert)continue;
+            UIView *best=nil;CGFloat score=-CGFLOAT_MAX;NSUInteger budget=650;
+            bannerOverlayScan(w,w,0,&budget,&best,&score);
+            if(best){BOOL fresh=![bannerSurfaces containsObject:best];bannerStyle(best);if(fresh&&[bannerSurfaces containsObject:best])bannerFallbackHits++;}
+        }
+    }
+}
+
 __attribute__((constructor)) static void start(void){
     dispatch_async(dispatch_get_main_queue(), ^{
         headerHosts=[NSHashTable weakObjectsHashTable];menuHosts=[NSHashTable weakObjectsHashTable];menuCandidates=[NSMutableSet new];menuSeen=[NSMutableSet new];menuProbe=[NSMutableDictionary new];
         bannerSurfaces=[NSHashTable weakObjectsHashTable];installBannerHooks();
+        NSTimer *bannerTimer=[NSTimer timerWithTimeInterval:.45 repeats:YES block:^(NSTimer *timer){bannerFallbackTick();}];
+        [NSRunLoop.mainRunLoop addTimer:bannerTimer forMode:NSRunLoopCommonModes];
         installMenus();
         for(NSNumber *delay in @[@2,@8,@20,@45])dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay.doubleValue*NSEC_PER_SEC)),dispatch_get_main_queue(),^{installMenus();installBannerHooks();});
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){installMenus();installBannerHooks();}];
@@ -630,7 +694,7 @@ NSString *LEMHeaderMenuReport(void){
  NSMutableArray *hits=[NSMutableArray new];
  for(UIView *v in menuHosts.allObjects)if(objc_getAssociatedObject(v,&kMenuFX))[hits addObject:NSStringFromClass(v.class)];
  NSUInteger header=0;for(UIView *v in headerHosts.allObjects)if(objc_getAssociatedObject(v,&kHeaderFX))header++;
- return [NSString stringWithFormat:@"Search rainbow: %@\nBanner rainbow: %@ | hooks %lu\nHeader glass: %lu\nChat header: %@\nMenu glass: %@\nMenu seen: %@\nMenu candidates: %@\nMenu probes: %@",rainbowSearchProbe,bannerProbe,(unsigned long)bannerHooks.count,(unsigned long)header,chatHeaderProbe,[hits componentsJoinedByString:@", "],[[[menuSeen allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "],[[[menuCandidates allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "]?:@"none",[[menuProbe allValues] componentsJoinedByString:@" | "]];
+ return [NSString stringWithFormat:@"Search rainbow: %@\nBanner rainbow: %@ | hooks %lu\nBanner fallback: %@ | hits %lu\nHeader glass: %lu\nChat header: %@\nMenu glass: %@\nMenu seen: %@\nMenu candidates: %@\nMenu probes: %@",rainbowSearchProbe,bannerProbe,(unsigned long)bannerHooks.count,bannerFallbackProbe,(unsigned long)bannerFallbackHits,(unsigned long)header,chatHeaderProbe,[hits componentsJoinedByString:@", "],[[[menuSeen allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "],[[[menuCandidates allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@", "]?:@"none",[[menuProbe allValues] componentsJoinedByString:@" | "]];
 }
 
 
