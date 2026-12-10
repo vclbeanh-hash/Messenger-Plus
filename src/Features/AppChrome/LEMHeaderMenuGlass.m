@@ -1,5 +1,5 @@
 // LEM: narrow native-glass surfaces for the inbox header and message action overlay.
-// No tab bar, search field, message contents, or gesture changes.
+// Inbox search uses its existing capsule; no message content or gesture changes.
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -65,8 +65,89 @@ static void collectButtons(UIView *root,UIView *v,CGRect logo,NSMutableArray<UIV
     }
     for(UIView *c in v.subviews)collectButtons(root,c,logo,out,depth+1);
 }
+
+// Rainbow search: decorate only the existing inbox capsule, without changing
+// its material, text, layout, responder chain or touch handling.
+static __weak UIView *rainbowSearchOwner;
+static __weak UIView *rainbowSearchSurface;
+static CFTimeInterval rainbowSearchLast;
+static BOOL rainbowSearchPending;
+static void rainbowSearchRemove(void) {
+    UIView *v=rainbowSearchSurface;
+    for(CALayer *layer in [v.layer.sublayers copy]){
+        if([layer.name isEqualToString:@"LEM.Rainbow.Rim"]){
+            [layer removeAllAnimations];[layer removeFromSuperlayer];
+        }
+    }
+    rainbowSearchSurface=nil;
+}
+static BOOL rainbowSearchSemantic(UIView *v, NSUInteger depth, NSUInteger *budget){
+    if(!v||!*budget||depth>3||v.hidden||v.alpha<.01)return NO;
+    --*budget;
+    if([v isKindOfClass:UISearchBar.class]||[v isKindOfClass:UITextField.class]||
+       [NSStringFromClass(v.class) rangeOfString:@"search" options:NSCaseInsensitiveSearch].location!=NSNotFound)return YES;
+    for(UIView *c in v.subviews)if(rainbowSearchSemantic(c,depth+1,budget))return YES;
+    return NO;
+}
+static void rainbowSearchScan(UIView *v, UIWindow *w, CGRect logo, NSUInteger depth, NSUInteger *budget, UIView *__strong *best, CGFloat *score){
+    if(!v||!*budget||depth>16||v.hidden||v.alpha<.01)return;
+    --*budget;
+    CGRect r=[v convertRect:v.bounds toView:w];
+    CGFloat dy=CGRectGetMinY(r)-CGRectGetMaxY(logo);
+    CGFloat ww=w.bounds.size.width;
+    if(v!=w && !CGRectIntersectsRect(r,CGRectMake(0,CGRectGetMaxY(logo)-3,ww,106)))return;
+    if(dy>=-3&&dy<=55&&r.size.width>=ww*.72&&r.size.width<=ww*.98&&
+       r.size.height>=33&&r.size.height<=56&&fabs(CGRectGetMidX(r)-ww*.5)<24){
+        CGFloat radius=v.layer.cornerRadius;
+        NSUInteger checkBudget=80;
+        BOOL semantic=rainbowSearchSemantic(v,0,&checkBudget);
+        BOOL capsule=radius>=r.size.height*.30;
+        if(!semantic){
+            for(UIView *p=v.superview;p&&p!=w;p=p.superview){
+                if([NSStringFromClass(p.class) rangeOfString:@"search" options:NSCaseInsensitiveSearch].location!=NSNotFound){semantic=YES;break;}
+                if(p.bounds.size.height>110)break;
+            }
+        }
+        // Require an actual search-related view or rounded capsule in the
+        // single band immediately below the inbox wordmark.
+        if(semantic||capsule){
+            CGFloat candidate=(semantic?60:0)+(capsule?40:0)-fabs(dy-15)*.4;
+            if(candidate>*score){*best=v;*score=candidate;}
+        }
+    }
+    for(UIView *child in v.subviews)rainbowSearchScan(child,w,logo,depth+1,budget,best,score);
+}
+static void rainbowSearchRefresh(UIView *owner){
+    if(!NSThread.isMainThread)return;
+    if(!owner.window||owner.hidden||![MSGPPrefs.shared boolForKey:@"lem.rainbow.enabled"]||
+       ![MSGPPrefs.shared boolForKey:@"lem.rainbow.search"]){rainbowSearchRemove();return;}
+    UIWindow *w=owner.window;
+    CGRect logo=[owner convertRect:owner.bounds toView:w];
+    if(CGRectGetMinY(logo)<0||CGRectGetMaxY(logo)>180){rainbowSearchRemove();return;}
+    UIView *best=nil;CGFloat score=-CGFLOAT_MAX;NSUInteger budget=1200;
+    rainbowSearchScan(w,w,logo,0,&budget,&best,&score);
+    if(best!=rainbowSearchSurface)rainbowSearchRemove();
+    if(!best)return;
+    rainbowSearchSurface=best;
+    CGFloat original=best.layer.borderWidth;
+    LEMRainbowApply(best,best.bounds.size.height*.5);
+    // Unlike our owned glass effects this is Messenger's native search view.
+    best.layer.borderWidth=original;
+}
+static void rainbowSearchSchedule(UIView *owner){
+    rainbowSearchOwner=owner;
+    CFTimeInterval now=CACurrentMediaTime();
+    if(!rainbowSearchPending&&now-rainbowSearchLast>.20){
+        rainbowSearchLast=now;rainbowSearchPending=YES;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            rainbowSearchPending=NO;rainbowSearchRefresh(rainbowSearchOwner);
+        });
+    }
+}
+
 void LEMApplyInboxHeaderGlass(UIView *wordmark){
     if(!NSThread.isMainThread || !headerHosts || !usable(wordmark))return;
+    rainbowSearchSchedule(wordmark);
     if(!enabled()){for(UIView *h in headerHosts.allObjects)removeHeader(h);return;}
     for(UIView *root=wordmark.superview;root && root!=wordmark.window;root=root.superview){
         if(root.bounds.size.height>112)break;
@@ -328,6 +409,7 @@ __attribute__((constructor)) static void start(void){
         for(NSNumber *delay in @[@2,@8,@20,@45])dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay.doubleValue*NSEC_PER_SEC)),dispatch_get_main_queue(),^{installMenus();});
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){installMenus();}];
         [NSNotificationCenter.defaultCenter addObserverForName:MSGPSettingsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){
+            rainbowSearchRefresh(rainbowSearchOwner);
             for(UIView *v in headerHosts.allObjects)if(!enabled())removeHeader(v);
             for(UIView *v in menuHosts.allObjects)if(!enabled())removeMenu(v);
             if(!chatHeaderEnabled())chatHeaderRemove();else if(chatHeaderOwner){chatHeaderLast=0;LEMChatHeaderApply(chatHeaderOwner);}
