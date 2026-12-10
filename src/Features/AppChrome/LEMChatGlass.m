@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import "MSGPPrefs.h"
+#import "LEMRainbowGlass.h"
 #import "MSGPlus.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
@@ -256,6 +257,7 @@ static void applyGlass(UIView *v){
  springAttach(v);
  fx.layer.borderWidth=glassAmount(@"lem.glass.edge")*.75;
  fx.layer.borderColor=[UIColor.whiteColor colorWithAlphaComponent:glassAmount(@"lem.glass.edge")*.40].CGColor;
+ LEMRainbowApply(fx,fx.layer.cornerRadius);
  if(surface)fadeSurface(surface,bubble);
  if(bubble)fixBubbleBacking(v,surface,fx.layer.cornerRadius);
  if(!bubble||!surface)cleanLayers(v,bubble);if(!bubble){clearInner(v,v,0);inspectInput(v);}
