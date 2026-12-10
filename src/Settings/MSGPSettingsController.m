@@ -739,6 +739,7 @@ static NSArray<NSDictionary *> *MSGPCategoryCatalog(void) {
                 MSGPSwitchRow(@"lem.chat.nativeGlass", @"Liquid Glass 2.0", @"Ô nhập, bong bóng, header và menu nhấn giữ", @"sparkles"),
                 MSGPSwitchRow(@"lem.glass.chatHeader", @"Kính tên và nút gọi", @"Hai cụm bo tròn ngang trong chat", @"capsule"),
                 MSGPSwitchRow(@"lem.rainbow.enabled", @"Kính cầu vồng 7 màu", @"Đổi màu tất cả kính LEM đang bật", @"rainbow"),
+                MSGPSwitchRow(@"lem.rainbow.neon", @"Neon Rainbow", @"Viền sáng và dày hơn; tắt để dùng Crystal", @"sparkles"),
                 MSGPSwitchRow(@"lem.rainbow.full", @"Full Rainbow", @"Tô nhẹ nền kính; tắt để chỉ đổi màu viền", @"paintpalette"),
                 MSGPSwitchRow(@"lem.glass.pure", @"Pure Glass", @"Giảm lớp màu của kính chat", @"drop"),
                 MSGPSwitchRow(@"lem.glass.spring", @"Đàn hồi kính khi chạm", @"Hiệu ứng thử nghiệm; tắt nếu ảnh hưởng thao tác", @"waveform.path"),
@@ -1048,7 +1049,7 @@ static NSArray<NSDictionary *> *MSGPCategories(void) {
 }
 
 - (void)exportLEMDebug {
-    NSString *report=[NSString stringWithFormat:@"LEM Rainbow Glass B1 • Debug\n%@\n%@\n%@\n%@\n%@\n%@\n%@\n%@",LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMChatWallpaperReport(),LEMCleanReport(),LEMPrivacyReport(),LEMUIPickHistory(),LEMVoiceReport()];
+    NSString *report=[NSString stringWithFormat:@"LEM Rainbow Glass B2 • Debug\n%@\n%@\n%@\n%@\n%@\n%@\n%@\n%@",LEMChatGlassReport(),LEMHeaderMenuReport(),LEMWallpaperReport(),LEMChatWallpaperReport(),LEMCleanReport(),LEMPrivacyReport(),LEMUIPickHistory(),LEMVoiceReport()];
     NSURL *url=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"LEM-Debug-%@.txt",NSUUID.UUID.UUIDString]]];
     if(![report writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil])return;
     UIActivityViewController *share=[[UIActivityViewController alloc]initWithActivityItems:@[url] applicationActivities:nil];
