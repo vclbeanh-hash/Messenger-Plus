@@ -98,6 +98,7 @@ static void safeSearchDraw(UIView *v,CGRect rect){
     BOOL neon=[MSGPPrefs.shared boolForKey:@"lem.rainbow.neon"];
     CGFloat width=neon?1.0+strength*1.15:.55+strength*.65;
     [CATransaction begin];[CATransaction setDisableActions:YES];
+    if(rim.superlayer!=v.layer)[v.layer addSublayer:rim];
     rim.frame=rect;rim.opacity=(float)(neon?MIN(1,strength*1.45):strength);
     CAShapeLayer *mask=(CAShapeLayer *)rim.mask;mask.frame=rim.bounds;
     CGRect b=CGRectInset(rim.bounds,width*.5,width*.5);
@@ -155,35 +156,130 @@ static void safeSearchScan(UIView *v,UIWindow *w,NSUInteger depth,NSUInteger *bu
     }
     for(UIView *child in v.subviews)safeSearchScan(child,w,depth+1,budget,field,inbox,score);
 }
+// B3.5: separate inbox search background discovery. The active UIKit
+// search field remains on the unchanged B3.4 path.
+static __weak CALayer *inboxSearchFillLayer;
+static UIColor *inboxSearchOriginal,*inboxSearchApplied;
+static BOOL inboxSearchShape;
+static CGColorRef inboxFillColor(CALayer *layer,BOOL shape){
+    return shape?((CAShapeLayer *)layer).fillColor:layer.backgroundColor;
+}
+static void inboxSetFill(CALayer *layer,BOOL shape,UIColor *color){
+    if(!layer)return;
+    [CATransaction begin];[CATransaction setDisableActions:YES];
+    if(shape)((CAShapeLayer *)layer).fillColor=color.CGColor;
+    else layer.backgroundColor=color.CGColor;
+    [CATransaction commit];
+}
+static void inboxRestoreFill(void){
+    CALayer *layer=inboxSearchFillLayer;
+    CGColorRef current=inboxFillColor(layer,inboxSearchShape);
+    if(layer&&current&&inboxSearchApplied&&CGColorEqualToColor(current,inboxSearchApplied.CGColor))
+        inboxSetFill(layer,inboxSearchShape,inboxSearchOriginal);
+    inboxSearchFillLayer=nil;inboxSearchOriginal=nil;inboxSearchApplied=nil;inboxSearchShape=NO;
+}
+static void inboxFadeFill(CALayer *layer,BOOL shape){
+    if(layer!=inboxSearchFillLayer||shape!=inboxSearchShape)inboxRestoreFill();
+    if(!layer)return;
+    CGColorRef current=inboxFillColor(layer,shape);
+    if(!current)return;
+    if(!inboxSearchOriginal||!inboxSearchApplied||!CGColorEqualToColor(current,inboxSearchApplied.CGColor)){
+        if(CGColorGetAlpha(current)<.15)return;
+        inboxSearchOriginal=[UIColor colorWithCGColor:current];
+    }
+    inboxSearchFillLayer=layer;inboxSearchShape=shape;
+    // Preserve some native color at every setting. Never clear the fill or
+    // touch the host alpha, text, background images, or private effect views.
+    CGFloat clarity=LEMRainbowValue(@"lem.rainbow.transparency");
+    CGFloat originalAlpha=CGColorGetAlpha(inboxSearchOriginal.CGColor);
+    CGFloat factor=MAX(.32,1.0-clarity*.70);
+    UIColor *desired=[inboxSearchOriginal colorWithAlphaComponent:originalAlpha*factor];
+    if(!CGColorEqualToColor(current,desired.CGColor))inboxSetFill(layer,shape,desired);
+    inboxSearchApplied=desired;
+}
+static BOOL inboxCapsuleRect(CGRect r,CGRect logo,CGFloat ww){
+    CGFloat inset=(ww-r.size.width)*.5,dy=CGRectGetMinY(r)-CGRectGetMaxY(logo);
+    return inset>=14&&inset<=33&&fabs(CGRectGetMidX(r)-ww*.5)<=7&&
+           r.size.height>=35&&r.size.height<=53&&dy>=-12&&dy<=76;
+}
+static void inboxLayerScan(CALayer *layer,UIView *host,UIWindow *w,CGRect logo,NSUInteger depth,NSUInteger *budget,UIView *__strong *best,CALayer *__strong *fill,BOOL *shape,CGRect *rect,CGFloat *score){
+    if(!layer||!*budget||depth>4||layer.hidden||layer.opacity<.05||[layer.name hasPrefix:@"LEM."])return;
+    --*budget;
+    // A backing layer that belongs to another UIView is inspected by the
+    // view traversal instead. No gradient, image, text or effect internals.
+    if(layer!=host.layer&&[layer.delegate isKindOfClass:UIView.class])return;
+    if([layer isKindOfClass:CATextLayer.class]||[layer isKindOfClass:CAGradientLayer.class])return;
+    BOOL isShape=[layer isKindOfClass:CAShapeLayer.class];
+    CGRect b=layer.bounds;
+    if(isShape&&((CAShapeLayer *)layer).path)b=CGPathGetBoundingBox(((CAShapeLayer *)layer).path);
+    CGRect r=[layer convertRect:b toLayer:w.layer];
+    CGColorRef color=inboxFillColor(layer,isShape);
+    BOOL rounded=layer.cornerRadius>=b.size.height*.27;
+    // A shape layer is accepted only if it has a capsule-like path extent
+    // and is inside a search-related host; do not change arbitrary shapes.
+    BOOL semantic=safeSearchAncestor(host)||[NSStringFromClass(host.class) rangeOfString:@"search" options:NSCaseInsensitiveSearch].location!=NSNotFound;
+    if(color&&CGColorGetAlpha(color)>.20&&!layer.contents&&(rounded||(isShape&&semantic))&&inboxCapsuleRect(r,logo,w.bounds.size.width)){
+        CGFloat value=120+(semantic?15:0)+(rounded?10:0)-fabs((w.bounds.size.width-r.size.width)*.5-21)*2-fabs(r.size.height-44);
+        if(value>*score){*best=host;*fill=layer;*shape=isShape;*rect=[layer convertRect:b toLayer:host.layer];*score=value;}
+    }
+    for(CALayer *sub in layer.sublayers)inboxLayerScan(sub,host,w,logo,depth+1,budget,best,fill,shape,rect,score);
+}
+static void inboxSearchScan(UIView *v,UIWindow *w,CGRect logo,NSUInteger depth,NSUInteger *budget,UIView *__strong *best,CALayer *__strong *fill,BOOL *shape,CGRect *rect,CGFloat *score){
+    if(!v||!*budget||depth>28||v.hidden||v.alpha<.05)return;
+    --*budget;
+    CGRect r=[v convertRect:v.bounds toView:w];
+    CGRect band=CGRectMake(0,CGRectGetMaxY(logo)-12,w.bounds.size.width,135);
+    if(v!=w&&!CGRectIntersectsRect(r,band)&&v.clipsToBounds)return;
+    if([v isKindOfClass:UITextField.class]||[v isKindOfClass:UIVisualEffectView.class])return;
+    if(v!=w&&CGRectIntersectsRect(r,band)){
+        NSUInteger layerBudget=35;
+        inboxLayerScan(v.layer,v,w,logo,0,&layerBudget,best,fill,shape,rect,score);
+        // Last resort: known search wrapper only, inset to the visible
+        // capsule as observed in B2.1. Keep its native fill unchanged.
+        CGFloat ww=w.bounds.size.width,margin=(ww-r.size.width)*.5,dy=CGRectGetMinY(r)-CGRectGetMaxY(logo);
+        NSString *name=NSStringFromClass(v.class);
+        if(safeSearchAncestor(v)&&[name rangeOfString:@"search" options:NSCaseInsensitiveSearch].location!=NSNotFound&&
+           dy>=-12&&dy<=76&&margin>=4&&margin<=28&&r.size.height>=35&&r.size.height<=53&&fabs(CGRectGetMidX(r)-ww*.5)<7){
+            CGFloat value=30-fabs(r.size.height-44)-fabs(margin-21)*.3;
+            if(value>*score){*best=v;*fill=nil;*shape=NO;*rect=CGRectInset(v.bounds,MAX(0,21-margin),0);*score=value;}
+        }
+    }
+    // Unlike B3.4, the inbox search can live inside a scroll header.
+    for(UIView *child in v.subviews)inboxSearchScan(child,w,logo,depth+1,budget,best,fill,shape,rect,score);
+}
 static void rainbowSearchRefresh(UIView *owner){
     if(!NSThread.isMainThread||!searchDecorated)return;
     if(owner)rainbowSearchOwner=owner;
     if(!searchEnabled()){
         for(UIView *v in searchDecorated.allObjects)safeSearchRemove(v);
+        inboxRestoreFill();
         rainbowSearchProbe=@"off";nativeSearchProbe=@"off";return;
     }
-    NSMutableSet<UIView *> *keep=[NSMutableSet new];
+    NSMutableSet<UIView *> *keep=[NSMutableSet new];BOOL foundInbox=NO;
     for(UIScene *scene in UIApplication.sharedApplication.connectedScenes){
         if(![scene isKindOfClass:UIWindowScene.class]||scene.activationState!=UISceneActivationStateForegroundActive)continue;
         for(UIWindow *w in ((UIWindowScene *)scene).windows){
             if(w.hidden||w.alpha<.05||!w.rootViewController||w.windowLevel!=UIWindowLevelNormal)continue;
             UIView *field=nil,*inbox=nil;CGFloat score=-CGFLOAT_MAX;NSUInteger budget=1200;
             safeSearchScan(w,w,0,&budget,&field,&inbox,&score);
-            UIView *target=field?:inbox;if(!target)continue;
-            CGRect rect=target.bounds;
+            UIView *target=field;CGRect rect=field.bounds;
             if(!field){
-                // B2.1 showed the wrapper extends ~12pt beyond each edge.
-                // Inset only the wide outer wrapper, never the inner field.
-                CGRect r=[target convertRect:target.bounds toView:w];
-                CGFloat margin=(w.bounds.size.width-r.size.width)*.5;
-                if(margin<14)rect=CGRectInset(rect,MAX(0,21-margin),0);
-                rainbowSearchProbe=[NSString stringWithFormat:@"%@ %.0fx%.0f | rim only",NSStringFromClass(target.class),rect.size.width,rect.size.height];
+                UIView *wordmark=rainbowSearchOwner;
+                if(wordmark.window!=w||wordmark.hidden||wordmark.alpha<.05)continue;
+                CGRect logo=[wordmark convertRect:wordmark.bounds toView:w];
+                if(CGRectIsEmpty(logo)||CGRectGetMinY(logo)<0||CGRectGetMaxY(logo)>130)continue;
+                CALayer *fill=nil;BOOL shape=NO;CGFloat inboxScore=-CGFLOAT_MAX;NSUInteger inboxBudget=1800;
+                inboxSearchScan(w,w,logo,0,&inboxBudget,&target,&fill,&shape,&rect,&inboxScore);
+                if(!target){rainbowSearchProbe=@"B3.5 no confirmed inbox capsule";continue;}
+                if(!foundInbox){inboxFadeFill(fill,shape);foundInbox=YES;}
+                rainbowSearchProbe=[NSString stringWithFormat:@"%@ / %@ %.0fx%.0f | %@",NSStringFromClass(target.class),fill?NSStringFromClass(fill.class):@"wrapper",rect.size.width,rect.size.height,fill?@"native fill faded":@"rim only"];
             }else{
                 nativeSearchProbe=[NSString stringWithFormat:@"%@ %.0fx%.0f | rim only",NSStringFromClass(target.class),rect.size.width,rect.size.height];
             }
             safeSearchDraw(target,rect);[keep addObject:target];
         }
     }
+    if(!foundInbox)inboxRestoreFill();
     for(UIView *v in searchDecorated.allObjects)if(![keep containsObject:v])safeSearchRemove(v);
 }
 static void rainbowSearchSchedule(UIView *owner){rainbowSearchOwner=owner;}
