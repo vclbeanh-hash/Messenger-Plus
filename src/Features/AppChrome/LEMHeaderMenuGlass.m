@@ -6,6 +6,7 @@
 #import <stdlib.h>
 #import <math.h>
 #import "MSGPPrefs.h"
+#import "LEMRainbowGlass.h"
 #import "MSGPlus.h"
 
 static char kHeaderFX,kMenuFX,kOriginalFill,kOriginalBorder,kSaved;
@@ -91,7 +92,7 @@ void LEMApplyInboxHeaderGlass(UIView *wordmark){
             [root insertSubview:fx atIndex:0];[headerHosts addObject:root];
             NSLog(@"[LEM Glass] inbox header %@, %@ + %@",NSStringFromClass(root.class),NSStringFromClass(buttons[0].class),NSStringFromClass(buttons[1].class));
         }
-        fx.frame=frame;return;
+        fx.frame=frame;LEMRainbowApply(fx,frame.size.height/2);return;
     }
     for(UIView *h in headerHosts.allObjects)removeHeader(h);
 }
@@ -185,7 +186,7 @@ static void styleChatPill(UIVisualEffectView *fx,BOOL title){
     }
     // Keep the actual native material at full alpha; adjust only the added tint and rim.
     fx.alpha=1;fx.contentView.backgroundColor=[UIColor.whiteColor colorWithAlphaComponent:(1-clarity)*.22];
-    CGFloat edge=headerAmount(@"lem.glass.headerEdge");fx.layer.borderWidth=edge*.85;fx.layer.borderColor=[UIColor.whiteColor colorWithAlphaComponent:edge*.38].CGColor;
+    CGFloat edge=headerAmount(@"lem.glass.headerEdge");fx.layer.borderWidth=edge*.85;fx.layer.borderColor=[UIColor.whiteColor colorWithAlphaComponent:edge*.38].CGColor;LEMRainbowApply(fx,fx.layer.cornerRadius);
 }
 static BOOL placeChatPill(UIView *a,UIView *b,UIWindow *w,BOOL title){
     if(!a||!b)return NO;
@@ -300,7 +301,7 @@ static void applyMenu(UIView *v,NSInteger kind){
         [v insertSubview:fx atIndex:0];[menuHosts addObject:v];[menuSeen addObject:NSStringFromClass(v.class)];
         NSLog(@"[LEM Glass] message menu %ld %@",(long)kind,NSStringFromClass(v.class));
     }
-    fx.frame=v.bounds;fx.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+    fx.frame=v.bounds;fx.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;LEMRainbowApply(fx,fx.layer.cornerRadius);
     v.backgroundColor=UIColor.clearColor;v.layer.borderWidth=0;
     probeMenu(v,@"applied");
 }
