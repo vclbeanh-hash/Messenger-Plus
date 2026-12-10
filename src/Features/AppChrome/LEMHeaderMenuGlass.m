@@ -149,7 +149,7 @@ static void nativeSearchApply(UITextField *field){
             field.backgroundColor=UIColor.clearColor;
         }
         nativeSearchHideBacking(field);
-        [UIView performWithoutAnimation:^{fx.frame=field.frame;fx.layer.cornerRadius=radius;LEMRainbowApply(fx,radius);}];
+        [UIView performWithoutAnimation:^{if(!CGRectEqualToRect(fx.frame,field.frame))fx.frame=field.frame;fx.layer.cornerRadius=radius;LEMRainbowApply(fx,radius);}];
         nativeSearchProbe=[NSString stringWithFormat:@"%@ %.0fx%.0f | %@",NSStringFromClass(field.class),field.bounds.size.width,field.bounds.size.height,field.isFirstResponder?@"editing":@"inbox"];
     }@finally{nativeSearchBusy=NO;}
 }
@@ -290,7 +290,7 @@ static void rainbowSearchRefresh(UIView *owner){
 static void rainbowSearchSchedule(UIView *owner){
     rainbowSearchOwner=owner;
     CFTimeInterval now=CACurrentMediaTime();
-    if(!rainbowSearchPending&&now-rainbowSearchLast>.20){
+    if(!rainbowSearchPending&&now-rainbowSearchLast>.65){
         rainbowSearchLast=now;rainbowSearchPending=YES;
         dispatch_async(dispatch_get_main_queue(), ^{
             rainbowSearchPending=NO;rainbowSearchRefresh(rainbowSearchOwner);
@@ -781,7 +781,7 @@ __attribute__((constructor)) static void start(void){
         headerHosts=[NSHashTable weakObjectsHashTable];menuHosts=[NSHashTable weakObjectsHashTable];menuCandidates=[NSMutableSet new];menuSeen=[NSMutableSet new];menuProbe=[NSMutableDictionary new];
         bannerSurfaces=[NSHashTable weakObjectsHashTable];installBannerHooks();
         nativeSearchFields=[NSHashTable weakObjectsHashTable];installNativeSearchHook();
-        NSTimer *bannerTimer=[NSTimer timerWithTimeInterval:.45 repeats:YES block:^(NSTimer *timer){bannerFallbackTick();if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive){for(UITextField *field in nativeSearchFields.allObjects)nativeSearchApply(field);if(rainbowSearchOwner.window)rainbowSearchRefresh(rainbowSearchOwner);}}];
+        NSTimer *bannerTimer=[NSTimer timerWithTimeInterval:.45 repeats:YES block:^(NSTimer *timer){bannerFallbackTick();if(UIApplication.sharedApplication.applicationState==UIApplicationStateActive){for(UITextField *field in nativeSearchFields.allObjects)nativeSearchApply(field);if(rainbowSearchOwner.window&&!rainbowSearchOwner.hidden){rainbowSearchSchedule(rainbowSearchOwner);if(enabled()&&headerHosts.count==0)LEMApplyInboxHeaderGlass(rainbowSearchOwner);}}}];
         [NSRunLoop.mainRunLoop addTimer:bannerTimer forMode:NSRunLoopCommonModes];
         installMenus();
         for(NSNumber *delay in @[@2,@8,@20,@45])dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay.doubleValue*NSEC_PER_SEC)),dispatch_get_main_queue(),^{installMenus();installBannerHooks();installNativeSearchHook();});
