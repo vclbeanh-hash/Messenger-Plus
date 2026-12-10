@@ -174,7 +174,7 @@ static BOOL hasOtherGlass(UIView *v,NSUInteger depth){
 }
 static void styleChatPill(UIVisualEffectView *fx,BOOL title){
     CGFloat clarity=headerAmount(title?@"lem.glass.titleClarity":@"lem.glass.callsClarity");
-    if([MSGPPrefs.shared boolForKey:@"lem.glass.pure"])clarity=MAX(clarity,.92);
+    if([MSGPPrefs.shared boolForKey:@"lem.glass.pure"] || ([MSGPPrefs.shared boolForKey:@"lem.rainbow.enabled"] && ![MSGPPrefs.shared boolForKey:@"lem.rainbow.full"]))clarity=MAX(clarity,.96);
     NSInteger style=0;
 #if __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000
     if(@available(iOS 26.0,*))style=clarity>=.50?UIGlassEffectStyleClear:UIGlassEffectStyleRegular;
