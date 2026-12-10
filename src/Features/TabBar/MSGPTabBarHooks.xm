@@ -32,7 +32,7 @@ static UIVisualEffect *MSGPGlassEffect(void) {
     SEL withStyle = @selector(effectWithStyle:);
     UIVisualEffect *effect = nil;
     if ([glass respondsToSelector:withStyle]) {
-        effect = ((id (*)(Class, SEL, NSInteger))objc_msgSend)(glass, withStyle, 0);
+        effect = ((id (*)(Class, SEL, NSInteger))objc_msgSend)(glass, withStyle, ([MSGPPrefs.shared boolForKey:@"lem.rainbow.enabled"] && ![MSGPPrefs.shared boolForKey:@"lem.rainbow.full"]) ? 1 : 0);
     } else {
         effect = [[glass alloc] init];
     }
