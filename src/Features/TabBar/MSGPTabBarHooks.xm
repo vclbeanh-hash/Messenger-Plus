@@ -12,6 +12,7 @@
 
 #import "MSGPHeaders.h"
 #import "MSGPPrefs.h"
+#import "LEMRainbowGlass.h"
 #import "MSGPResources.h"
 #import "MSGPTrace.h"
 #import "MSGPlus.h"
@@ -117,6 +118,7 @@ static void MSGPApplyTabBarStyle(UIView *bar) {
         glass.frame = host.bounds;
         glass.autoresizingMask =
             UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        LEMRainbowApply(glass,glass.bounds.size.height*.5);
         return;
     }
 
