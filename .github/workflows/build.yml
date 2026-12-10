@@ -18,7 +18,7 @@ on:
       - ".github/ISSUE_TEMPLATE/**"
       - ".github/PULL_REQUEST_TEMPLATE.md"
   push:
-    branches: [main, lem-glass-v102, lem-ui-beta8, lem-ui-beta9-voice, lem-rainbow-glass-b1, lem-rainbow-glass-b2, lem-rainbow-glass-b21-search]
+    branches: [main, lem-glass-v102, lem-ui-beta8, lem-ui-beta9-voice, lem-rainbow-glass-b1, lem-rainbow-glass-b2, lem-rainbow-glass-b21-search, lem-rainbow-glass-b3-banner]
     paths-ignore:
       - "**.md"
       - "LICENSE"
