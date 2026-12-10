@@ -11,7 +11,7 @@
 @end
 static NSString *const G=@"lem.chat.nativeGlass";
 static CGFloat glassAmount(NSString *key){return MAX(0,MIN(1,[MSGPPrefs.shared doubleForKey:key]));}
-static BOOL pureGlass(void){return [MSGPPrefs.shared boolForKey:@"lem.glass.pure"];}
+static BOOL pureGlass(void){return [MSGPPrefs.shared boolForKey:@"lem.glass.pure"] || ([MSGPPrefs.shared boolForKey:@"lem.rainbow.enabled"] && ![MSGPPrefs.shared boolForKey:@"lem.rainbow.full"]);}
 static char kGlass,kOriginal,kInnerOriginal,kLayerOriginal,kLayerApplied,kTint,kSpringGesture;
 @interface LEMGlassSpring : NSObject <UIGestureRecognizerDelegate>
 - (void)tap:(UITapGestureRecognizer *)g;
